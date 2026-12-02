@@ -2,11 +2,8 @@ package ginkgo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +12,6 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 	"github.com/onsi/gomega"
 
-	"github.com/openshift-eng/openshift-tests-extension/pkg/dbtime"
 	"github.com/openshift-eng/openshift-tests-extension/pkg/util/sets"
 
 	ext "github.com/openshift-eng/openshift-tests-extension/pkg/extension/extensiontests"
@@ -52,7 +48,6 @@ func configureGinkgo() (*types.SuiteConfig, *types.ReporterConfig, error) {
 // of specs, applied in the order provided.
 func BuildExtensionTestSpecsFromOpenShiftGinkgoSuite(selectFns ...ext.SelectFunction) (ext.ExtensionTestSpecs, error) {
 	var specs ext.ExtensionTestSpecs
-	var enforceSerialExecutionForGinkgo sync.Mutex // in-process parallelization for ginkgo is impossible so far
 
 	if _, _, err := configureGinkgo(); err != nil {
 		return nil, err
@@ -63,69 +58,8 @@ func BuildExtensionTestSpecsFromOpenShiftGinkgoSuite(selectFns ...ext.SelectFunc
 		return nil, fmt.Errorf("couldn't get current working directory: %w", err)
 	}
 
-	// runGroup runs the given members of one ordered group in a single Ginkgo run, so BeforeAll/AfterAll
-	// run once and specs after a failure are skipped. Members that got no report are left out of the
-	// result, and are failed by the caller.
-	runGroup := func(members []groupMember) []*ext.ExtensionTestResult {
-		groupSpecs := make([]types.TestSpec, 0, len(members))
-		for _, m := range members {
-			groupSpecs = append(groupSpecs, m.spec)
-		}
-
-		enforceSerialExecutionForGinkgo.Lock()
-		defer enforceSerialExecutionForGinkgo.Unlock()
-
-		suiteConfig, reporterConfig, err := configureGinkgo()
-		if err != nil {
-			results := make([]*ext.ExtensionTestResult, 0, len(members))
-			for _, m := range members {
-				results = append(results, &ext.ExtensionTestResult{
-					Name:   m.test.Name,
-					Result: ext.ResultFailed,
-					Error:  fmt.Sprintf("couldn't configure ginkgo: %v", err),
-				})
-			}
-			return results
-		}
-
-		ginkgo.GetSuite().RunSpecGroup(groupSpecs, ginkgo.Labels{}, "", cwd, ginkgo.GetFailer(), ginkgo.GetWriter(), *suiteConfig,
-			*reporterConfig)
-
-		reports := ginkgo.GetSuite().GetReport().SpecReports
-		used := make([]bool, len(reports))
-		var results []*ext.ExtensionTestResult
-		for _, m := range members {
-			// Match on the leaf location and the full text: text alone is ambiguous for members with the same
-			// text, e.g. table entries. Each report is used once.
-			idx := -1
-			for i, report := range reports {
-				if !used[i] && report.LeafNodeLocation.String() == m.leafLocation && report.FullText() == m.spec.Text() {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				continue
-			}
-			used[idx] = true
-			report := reports[idx]
-
-			// Callers may have renamed the spec since it was built, so report under its current name.
-			result := &ext.ExtensionTestResult{Name: m.test.Name}
-			specReportToResult(result, report)
-			if !report.StartTime.IsZero() {
-				result.StartTime = dbtime.Ptr(report.StartTime.UTC())
-			}
-			if !report.EndTime.IsZero() {
-				result.EndTime = dbtime.Ptr(report.EndTime.UTC())
-			}
-			results = append(results, result)
-		}
-		return results
-	}
-	var groupMembers []groupMember // in definition order
-	seenNames := sets.New[string]()
-	var walkErrs []error
+	runner := &ginkgoRunner{cwd: cwd}
+	groups := newOrderedGroups(runner)
 
 	ginkgo.GetSuite().WalkTests(func(name string, spec types.TestSpec) {
 		var codeLocations []string
@@ -139,56 +73,19 @@ func BuildExtensionTestSpecsFromOpenShiftGinkgoSuite(selectFns ...ext.SelectFunc
 			CodeLocations: codeLocations,
 			Lifecycle:     GetLifecycle(spec.Labels()),
 			Run: func(ctx context.Context) *ext.ExtensionTestResult {
-				enforceSerialExecutionForGinkgo.Lock()
-				defer enforceSerialExecutionForGinkgo.Unlock()
-
-				suiteConfig, reporterConfig, _ := configureGinkgo()
-
 				result := &ext.ExtensionTestResult{
 					Name: spec.Text(),
 				}
-
-				ginkgo.GetSuite().RunSpec(spec, ginkgo.Labels{}, "", cwd, ginkgo.GetFailer(), ginkgo.GetWriter(), *suiteConfig,
-					*reporterConfig)
-				summary := findSpecReport(ginkgo.GetSuite().GetReport().SpecReports)
-
-				specReportToResult(result, summary)
-
+				specReportToResult(result, runner.runSpec(spec))
 				return result
 			},
 		}
 		testCase.RunParallel = runParallelWithSpecEnv(testCase, name)
-		if err := validateOrderedGroupPlacement(spec); err != nil {
-			walkErrs = append(walkErrs, err)
-		}
-		if container, ok := spec.OrderedContainer(); ok && container.MarkedOrderedGroup {
-			testCase.OrderedGroup = &ext.OrderedGroup{ID: strconv.FormatUint(uint64(container.ID), 10), Name: container.Text}
-			locations := spec.CodeLocations()
-			key := testCase.OrderedGroup.ID + "\x00" + testCase.Name
-			if seenNames.Has(key) {
-				walkErrs = append(walkErrs, fmt.Errorf("%q: ordered group %q has more than one test with this name; names must be unique within a group",
-					testCase.Name, testCase.OrderedGroup.Name))
-			}
-			seenNames.Insert(key)
-			groupMembers = append(groupMembers, groupMember{test: testCase, spec: spec, group: testCase.OrderedGroup.ID,
-				leafLocation: locations[len(locations)-1].String()})
-			testCase.RunGroup = func(ctx context.Context, names []string) []*ext.ExtensionTestResult {
-				// Resolve names now (they may have been changed after listing), and select the members in
-				// definition order, whatever the order of names.
-				requested := sets.New(names...)
-				var members []groupMember
-				for _, m := range groupMembers {
-					if m.group == testCase.OrderedGroup.ID && requested.Has(m.test.Name) {
-						members = append(members, m)
-					}
-				}
-				return runGroup(members)
-			}
-		}
+		groups.add(testCase, spec)
 		specs = append(specs, testCase)
 	})
 
-	if err := errors.Join(walkErrs...); err != nil {
+	if err := groups.err(); err != nil {
 		return nil, err
 	}
 
@@ -208,25 +105,37 @@ func BuildExtensionTestSpecsFromOpenShiftGinkgoSuite(selectFns ...ext.SelectFunc
 	return specs, nil
 }
 
-// validateOrderedGroupPlacement fails when the spec carries the OrderedGroup label but its outermost Ordered
-// container is not the one decorated with it. The label is inherited by nested specs, so this means it sits on a
-// nested Ordered container or on a node that is not Ordered; either way it would silently not group.
-func validateOrderedGroupPlacement(spec types.TestSpec) error {
-	if container, ok := spec.OrderedContainer(); ok && container.MarkedOrderedGroup {
-		return nil
-	}
-	if slices.Contains(spec.Labels(), ginkgo.OrderedGroupLabel) {
-		return fmt.Errorf("%q: g.OrderedGroup() must decorate the outermost Ordered container", spec.Text())
-	}
-	return nil
+// ginkgoRunner runs Ginkgo specs in-process. Ginkgo can't run specs in parallel in one process, so runs
+// are serialized.
+type ginkgoRunner struct {
+	cwd string
+	mu  sync.Mutex
 }
 
-// groupMember pairs an extension spec with the Ginkgo spec it runs.
-type groupMember struct {
-	test         *ext.ExtensionTestSpec
-	spec         types.TestSpec
-	group        string // OrderedGroup.ID
-	leafLocation string // code location of the It, used to match the spec report
+// runSpec runs a single spec and returns its report.
+func (r *ginkgoRunner) runSpec(spec types.TestSpec) types.SpecReport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	suiteConfig, reporterConfig, _ := configureGinkgo()
+	ginkgo.GetSuite().RunSpec(spec, ginkgo.Labels{}, "", r.cwd, ginkgo.GetFailer(), ginkgo.GetWriter(), *suiteConfig,
+		*reporterConfig)
+	return findSpecReport(ginkgo.GetSuite().GetReport().SpecReports)
+}
+
+// runSpecGroup runs the specs of one ordered group, in the given order, in a single Ginkgo run, and returns
+// their reports.
+func (r *ginkgoRunner) runSpecGroup(specs []types.TestSpec) (types.SpecReports, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	suiteConfig, reporterConfig, err := configureGinkgo()
+	if err != nil {
+		return nil, err
+	}
+	ginkgo.GetSuite().RunSpecGroup(specs, ginkgo.Labels{}, "", r.cwd, ginkgo.GetFailer(), ginkgo.GetWriter(), *suiteConfig,
+		*reporterConfig)
+	return ginkgo.GetSuite().GetReport().SpecReports, nil
 }
 
 // specReportToResult fills result from a Ginkgo spec report.

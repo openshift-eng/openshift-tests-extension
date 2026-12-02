@@ -23,39 +23,42 @@ func (w *recordingWriter) Write(r *ExtensionTestResult) {
 }
 func (w *recordingWriter) Flush() error { return nil }
 
-// groupFixture creates members of the group with the given ID. Every member shares the recorded RunGroup.
+// groupFixture creates members of the group with the given ID. Every member gets its own OrderedGroup
+// value with the recorded runner, so a test can take the runner away from a single member.
 type groupFixture struct {
 	mu        sync.Mutex
-	runGroups [][]string // names of each RunGroup call
-	runs      []string   // names run through the ordinary path
-	respond   func(names []string) []*ExtensionTestResult
+	runGroups [][]string                                  // member names of each OrderedGroup.Run call
+	runs      []string                                    // names run through the ordinary path
+	respond   func(names []string) []*ExtensionTestResult // results index-aligned with names
 }
 
 func (f *groupFixture) member(name, groupID string) *ExtensionTestSpec {
 	return &ExtensionTestSpec{
 		Name:         name,
 		Lifecycle:    LifecycleBlocking,
-		OrderedGroup: &OrderedGroup{ID: groupID, Name: "group " + groupID},
+		OrderedGroup: &OrderedGroup{ID: groupID, Name: "group " + groupID, Run: f.runGroup},
 		Run: func(context.Context) *ExtensionTestResult {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.runs = append(f.runs, name)
 			return &ExtensionTestResult{Name: name, Result: ResultPassed}
 		},
-		RunGroup: func(_ context.Context, names []string) []*ExtensionTestResult {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.runGroups = append(f.runGroups, names)
-			if f.respond != nil {
-				return f.respond(names)
-			}
-			var out []*ExtensionTestResult
-			for _, n := range names {
-				out = append(out, &ExtensionTestResult{Name: n, Result: ResultPassed})
-			}
-			return out
-		},
 	}
+}
+
+func (f *groupFixture) runGroup(_ context.Context, members ExtensionTestSpecs) []*ExtensionTestResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	names := members.Names()
+	f.runGroups = append(f.runGroups, names)
+	if f.respond != nil {
+		return f.respond(names)
+	}
+	var out []*ExtensionTestResult
+	for _, n := range names {
+		out = append(out, &ExtensionTestResult{Name: n, Result: ResultPassed})
+	}
+	return out
 }
 
 func (f *groupFixture) plain(name string) *ExtensionTestSpec {
@@ -68,7 +71,7 @@ func (f *groupFixture) plain(name string) *ExtensionTestSpec {
 }
 
 func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
-	t.Run("all members of one group run with a single RunGroup call", func(t *testing.T) {
+	t.Run("all members of one group run with a single group Run call", func(t *testing.T) {
 		f := &groupFixture{}
 		w := &recordingWriter{}
 		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1"), f.member("a3", "1")}.
@@ -87,7 +90,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 
 	t.Run("a missing result is a failure, and keeps the member's lifecycle", func(t *testing.T) {
 		f := &groupFixture{respond: func([]string) []*ExtensionTestResult {
-			return []*ExtensionTestResult{{Name: "a1", Result: ResultPassed}}
+			return []*ExtensionTestResult{{Name: "a1", Result: ResultPassed}, nil}
 		}}
 		informing := f.member("a2", "1")
 		informing.Lifecycle = LifecycleInforming
@@ -97,6 +100,17 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		assert.Equal(t, ResultPassed, results[0].Result)
 		assert.Equal(t, ResultFailed, results[1].Result)
 		assert.Equal(t, LifecycleInforming, results[1].Lifecycle)
+		assert.Contains(t, results[1].Error, "no result")
+	})
+
+	t.Run("a short result slice fails the members without a result", func(t *testing.T) {
+		f := &groupFixture{respond: func(names []string) []*ExtensionTestResult {
+			return []*ExtensionTestResult{{Name: names[0], Result: ResultPassed}}
+		}}
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.Run(context.Background(), &recordingWriter{}, 1)
+		assert.EqualError(t, err, "1 tests failed")
+		require.Len(t, results, 2)
+		assert.Equal(t, "a2", results[1].Name)
 		assert.Contains(t, results[1].Error, "no result")
 	})
 
@@ -190,7 +204,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		assert.Equal(t, 1, afterAll)
 	})
 
-	// Everything below must take the existing path and never call RunGroup.
+	// Everything below must take the existing path and never call the group runner.
 	existingPath := map[string]func(f *groupFixture) ExtensionTestSpecs{
 		"a single member of a group": func(f *groupFixture) ExtensionTestSpecs {
 			return ExtensionTestSpecs{f.member("a1", "1")}
@@ -204,14 +218,14 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		"members without an ID": func(f *groupFixture) ExtensionTestSpecs {
 			return ExtensionTestSpecs{f.member("a1", ""), f.member("a2", "")}
 		},
-		"a later member without RunGroup": func(f *groupFixture) ExtensionTestSpecs {
+		"a later member without a group runner": func(f *groupFixture) ExtensionTestSpecs {
 			a1, a2 := f.member("a1", "1"), f.member("a2", "1")
-			a2.RunGroup = nil
+			a2.OrderedGroup.Run = nil
 			return ExtensionTestSpecs{a1, a2}
 		},
-		"members without RunGroup": func(f *groupFixture) ExtensionTestSpecs {
+		"members without a group runner": func(f *groupFixture) ExtensionTestSpecs {
 			a1, a2 := f.member("a1", "1"), f.member("a2", "1")
-			a1.RunGroup, a2.RunGroup = nil, nil
+			a1.OrderedGroup.Run, a2.OrderedGroup.Run = nil, nil
 			return ExtensionTestSpecs{a1, a2}
 		},
 	}
@@ -244,7 +258,7 @@ func TestExtensionTestSpecs_Run_OrderedGroupValidation(t *testing.T) {
 		},
 	}
 	for name, build := range tests {
-		t.Run(name+" is rejected before hooks and RunGroup", func(t *testing.T) {
+		t.Run(name+" is rejected before hooks and the group runner", func(t *testing.T) {
 			f := &groupFixture{}
 			specs, opts, wantErr := build(f)
 			beforeAll := 0
