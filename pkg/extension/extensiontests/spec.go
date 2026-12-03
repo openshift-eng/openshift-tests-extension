@@ -203,30 +203,65 @@ func (specs ExtensionTestSpecs) Names() []string {
 // Tests are scheduled using isolation-aware scheduling that respects conflicts, taints, and
 // tolerations defined in each spec's Resources.Isolation field.
 func (specs ExtensionTestSpecs) Run(ctx context.Context, w ResultWriter, maxConcurrent int, opts ...SchedulerOption) ([]*ExtensionTestResult, error) {
+	// If we have only a single spec to run, we do that differently than running multiple.
+	// Multiple specs can run in parallel and do so by exec-ing back into the binary with `run-test`
+	// with a single test to execute. This means that to avoid infinite recursion, when requesting a
+	// single test to run we need to run it in process.
+	runSingleSpec := len(specs) == 1
+	return specs.execute(w, opts, func(scheduler Scheduler, recorder *resultRecorder) {
+		runScheduled(ctx, scheduler, maxConcurrent, runSingleSpec, recorder)
+	})
+}
+
+// SharedOrderedGroup returns the ordered group when there is more than one spec, all of them are members
+// of the same group, and every one of them has a group runner. Otherwise it returns nil.
+func (specs ExtensionTestSpecs) SharedOrderedGroup() *OrderedGroup {
+	if len(specs) < 2 {
+		return nil
+	}
+	for _, spec := range specs {
+		if spec == nil { // specs[0] is checked first, before it's dereferenced below
+			return nil
+		}
+		group := spec.OrderedGroup
+		if group == nil || group.Run == nil || group.ID == "" || group.ID != specs[0].OrderedGroup.ID {
+			return nil
+		}
+	}
+	return specs[0].OrderedGroup
+}
+
+// RunOrderedGroup runs the specs, which must all be members of one ordered group (see SharedOrderedGroup),
+// together in this process with a single OrderedGroup.Run call, so state shared by the group is set up
+// once. This is what `run-test -n a -n b` does for the members of a group; Run never groups specs.
+// BeforeAll and AfterAll run once, BeforeEach for every member before the group starts, and AfterEach for
+// every member after it has finished. BeforeSpawn doesn't run. A member without a result is reported as
+// failed. Returns an error if any test spec failed, like Run.
+func (specs ExtensionTestSpecs) RunOrderedGroup(ctx context.Context, w ResultWriter) ([]*ExtensionTestResult, error) {
+	group := specs.SharedOrderedGroup()
+	if group == nil {
+		return nil, fmt.Errorf("specs are not two or more members of one ordered group")
+	}
+	return specs.execute(w, nil, func(_ Scheduler, recorder *resultRecorder) {
+		runOrderedGroup(ctx, group, specs, recorder)
+	})
+}
+
+// execute runs the steps shared by Run and RunOrderedGroup around run: validation, BeforeAll, AfterAll
+// and the result summary.
+func (specs ExtensionTestSpecs) execute(w ResultWriter, opts []SchedulerOption, run func(Scheduler, *resultRecorder)) ([]*ExtensionTestResult, error) {
 	// Create scheduler before BeforeAll hooks so validation errors don't leave
 	// setup side effects without cleanup. This also validates the specs (nil, duplicates, resource
-	// demands) for every execution path, including ordered groups, which don't dispatch through it.
+	// demands) for ordered groups, which don't dispatch through it.
 	scheduler, err := NewScheduler(specs, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scheduler: %w", err)
 	}
 
 	recorder := newResultRecorder(w, len(specs))
-
 	specs.runBeforeAll()
-	if group := specs.orderedGroup(); group != nil {
-		// The invocation consists of several members of one ordered group (origin's `run-test -n a -n b`),
-		// so the group runs together in this process, in a single run.
-		runOrderedGroup(ctx, group, specs, recorder)
-	} else {
-		// If we have only a single spec to run, we do that differently than running multiple.
-		// Multiple specs can run in parallel and do so by exec-ing back into the binary with `run-test`
-		// with a single test to execute. This means that to avoid infinite recursion, when requesting a
-		// single test to run we need to run it in process.
-		runScheduled(ctx, scheduler, maxConcurrent, len(specs) == 1, recorder)
-	}
+	run(scheduler, recorder)
 	specs.runAfterAll()
-
 	return recorder.finish()
 }
 
@@ -685,22 +720,6 @@ func finalizeResult(res *ExtensionTestResult, spec *ExtensionTestSpec, startTime
 	}
 }
 
-// orderedGroup returns the group to run when there is more than one spec, all of them are members of the
-// same ordered group, and every one of them has a group runner. Otherwise it returns nil, so that members
-// without a runner use their ordinary runner.
-func (specs ExtensionTestSpecs) orderedGroup() *OrderedGroup {
-	if len(specs) < 2 {
-		return nil
-	}
-	for _, spec := range specs {
-		group := spec.OrderedGroup
-		if group == nil || group.Run == nil || group.ID == "" || group.ID != specs[0].OrderedGroup.ID {
-			return nil
-		}
-	}
-	return specs[0].OrderedGroup
-}
-
 // runOrderedGroup runs the members with a single group.Run call. BeforeEach hooks run for every member
 // first, AfterEach hooks for every member once the group has finished. A member without a result is
 // reported as failed. Like the scheduler, it doesn't start anything once ctx is canceled.
@@ -728,6 +747,8 @@ func runOrderedGroup(ctx context.Context, group *OrderedGroup, members Extension
 				Error:  fmt.Sprintf("ordered group %q produced no result for test %q", group.Name, spec.Name),
 			}
 		}
+		// Report under the member's name, also to AfterEach, including for the failures synthesized here.
+		res.Name = spec.Name
 		finalizeResult(res, spec, startTime, endTime)
 		runAfterEach(spec, res)
 		recorder.record(spec, res)

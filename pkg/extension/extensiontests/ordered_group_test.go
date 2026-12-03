@@ -70,12 +70,11 @@ func (f *groupFixture) plain(name string) *ExtensionTestSpec {
 	}}
 }
 
-func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
+func TestExtensionTestSpecs_RunOrderedGroup(t *testing.T) {
 	t.Run("all members of one group run with a single group Run call", func(t *testing.T) {
 		f := &groupFixture{}
 		w := &recordingWriter{}
-		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1"), f.member("a3", "1")}.
-			Run(context.Background(), w, 4)
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1"), f.member("a3", "1")}.RunOrderedGroup(context.Background(), w)
 		require.NoError(t, err)
 		assert.Equal(t, [][]string{{"a1", "a2", "a3"}}, f.runGroups)
 		assert.Empty(t, f.runs)
@@ -94,7 +93,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		}}
 		informing := f.member("a2", "1")
 		informing.Lifecycle = LifecycleInforming
-		results, err := ExtensionTestSpecs{f.member("a1", "1"), informing}.Run(context.Background(), &recordingWriter{}, 1)
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), informing}.RunOrderedGroup(context.Background(), &recordingWriter{})
 		assert.NoError(t, err, "an informing failure is not terminal")
 		require.Len(t, results, 2)
 		assert.Equal(t, ResultPassed, results[0].Result)
@@ -107,16 +106,26 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		f := &groupFixture{respond: func(names []string) []*ExtensionTestResult {
 			return []*ExtensionTestResult{{Name: names[0], Result: ResultPassed}}
 		}}
-		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.Run(context.Background(), &recordingWriter{}, 1)
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.RunOrderedGroup(context.Background(), &recordingWriter{})
 		assert.EqualError(t, err, "1 tests failed")
 		require.Len(t, results, 2)
 		assert.Equal(t, "a2", results[1].Name)
 		assert.Contains(t, results[1].Error, "no result")
 	})
 
+	t.Run("AfterEach sees the member name, also for a missing result", func(t *testing.T) {
+		f := &groupFixture{respond: func([]string) []*ExtensionTestResult { return nil }}
+		specs := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}
+		var after []string
+		specs.AddAfterEach(func(r *ExtensionTestResult) { after = append(after, r.Name) })
+		_, err := specs.RunOrderedGroup(context.Background(), &recordingWriter{})
+		assert.Error(t, err)
+		assert.Equal(t, []string{"a1", "a2"}, after)
+	})
+
 	t.Run("a missing blocking result fails the run", func(t *testing.T) {
 		f := &groupFixture{respond: func([]string) []*ExtensionTestResult { return nil }}
-		_, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.Run(context.Background(), &recordingWriter{}, 1)
+		_, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.RunOrderedGroup(context.Background(), &recordingWriter{})
 		assert.EqualError(t, err, "2 tests failed")
 	})
 
@@ -124,7 +133,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		f := &groupFixture{respond: func(names []string) []*ExtensionTestResult {
 			return []*ExtensionTestResult{{Name: names[0], Result: ""}, {Name: names[1], Result: ResultSkipped}}
 		}}
-		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.Run(context.Background(), &recordingWriter{}, 1)
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.RunOrderedGroup(context.Background(), &recordingWriter{})
 		assert.Error(t, err)
 		assert.Equal(t, ResultFailed, results[0].Result)
 		assert.Equal(t, ResultSkipped, results[1].Result)
@@ -138,7 +147,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 				{Name: names[1], Result: ResultPassed, StartTime: dbtime.Ptr(base), EndTime: dbtime.Ptr(base.Add(time.Hour)), Duration: 7},
 			}
 		}}
-		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.Run(context.Background(), &recordingWriter{}, 1)
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}.RunOrderedGroup(context.Background(), &recordingWriter{})
 		require.NoError(t, err)
 		assert.Equal(t, int64(2000), results[0].Duration)
 		assert.Equal(t, int64(7), results[1].Duration, "an explicit duration is preserved")
@@ -155,7 +164,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		specs.AddBeforeEach(func(s ExtensionTestSpec) { mu.Lock(); before = append(before, s.Name); mu.Unlock() })
 		specs.AddAfterEach(func(r *ExtensionTestResult) { mu.Lock(); after = append(after, r.Name); mu.Unlock() })
 
-		_, err := specs.Run(context.Background(), &recordingWriter{}, 1)
+		_, err := specs.RunOrderedGroup(context.Background(), &recordingWriter{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a1", "a2"}, before)
 		assert.Equal(t, []string{"a1", "a2"}, after)
@@ -178,7 +187,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		specs.AddBeforeEach(func(s ExtensionTestSpec) { events = append(events, "before "+s.Name) })
 		specs.AddAfterEach(func(r *ExtensionTestResult) { events = append(events, "after "+r.Name) })
 
-		_, err := specs.Run(context.Background(), &recordingWriter{}, 1)
+		_, err := specs.RunOrderedGroup(context.Background(), &recordingWriter{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"before a1", "before a2", "run", "after a1", "after a2"}, events)
 	})
@@ -194,7 +203,7 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		w := &recordingWriter{}
-		results, err := specs.Run(ctx, w, 1)
+		results, err := specs.RunOrderedGroup(ctx, w)
 		require.NoError(t, err)
 		assert.Empty(t, results)
 		assert.Empty(t, w.names)
@@ -204,8 +213,30 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 		assert.Equal(t, 1, afterAll)
 	})
 
-	// Everything below must take the existing path and never call the group runner.
-	existingPath := map[string]func(f *groupFixture) ExtensionTestSpecs{
+	t.Run("specs that aren't one shared group are rejected", func(t *testing.T) {
+		f := &groupFixture{}
+		results, err := ExtensionTestSpecs{f.member("a1", "1"), f.plain("p")}.RunOrderedGroup(context.Background(), &recordingWriter{})
+		assert.ErrorContains(t, err, "not two or more members of one ordered group")
+		assert.Nil(t, results)
+		assert.Empty(t, f.runGroups)
+	})
+}
+
+func TestExtensionTestSpecs_Run_NeverGroups(t *testing.T) {
+	// Run (e.g. run-suite) keeps running each spec on its own, even members of one group.
+	f := &groupFixture{}
+	specs := ExtensionTestSpecs{f.member("a1", "1"), f.member("a2", "1")}
+	require.NotNil(t, specs.SharedOrderedGroup())
+	results, err := specs.Run(context.Background(), &recordingWriter{}, 2)
+	require.NoError(t, err)
+	assert.Empty(t, f.runGroups)
+	assert.ElementsMatch(t, specs.Names(), f.runs)
+	assert.Len(t, results, 2)
+}
+
+func TestExtensionTestSpecs_SharedOrderedGroup(t *testing.T) {
+	// None of these is a shared group, so run-test takes the ordinary path.
+	notShared := map[string]func(f *groupFixture) ExtensionTestSpecs{
 		"a single member of a group": func(f *groupFixture) ExtensionTestSpecs {
 			return ExtensionTestSpecs{f.member("a1", "1")}
 		},
@@ -229,45 +260,34 @@ func TestExtensionTestSpecs_Run_OrderedGroup(t *testing.T) {
 			return ExtensionTestSpecs{a1, a2}
 		},
 	}
-	for name, build := range existingPath {
-		t.Run(name+" takes the existing path", func(t *testing.T) {
-			f := &groupFixture{}
-			specs := build(f)
-			results, err := specs.Run(context.Background(), &recordingWriter{}, 2)
-			require.NoError(t, err)
-			assert.Empty(t, f.runGroups)
-			assert.ElementsMatch(t, specs.Names(), f.runs)
-			assert.Len(t, results, len(specs))
+	for name, build := range notShared {
+		t.Run(name, func(t *testing.T) {
+			assert.Nil(t, build(&groupFixture{}).SharedOrderedGroup())
 		})
 	}
 }
 
 func TestExtensionTestSpecs_Run_OrderedGroupValidation(t *testing.T) {
-	tests := map[string]func(f *groupFixture) (ExtensionTestSpecs, []SchedulerOption, string){
-		"nil spec": func(f *groupFixture) (ExtensionTestSpecs, []SchedulerOption, string) {
-			return ExtensionTestSpecs{f.member("a1", "1"), nil}, nil, "must not be nil"
+	tests := map[string]func(f *groupFixture) (ExtensionTestSpecs, string){
+		"nil spec": func(f *groupFixture) (ExtensionTestSpecs, string) {
+			return ExtensionTestSpecs{f.member("a1", "1"), nil}, "not two or more members of one ordered group"
 		},
-		"duplicate spec pointer": func(f *groupFixture) (ExtensionTestSpecs, []SchedulerOption, string) {
+		"duplicate spec pointer": func(f *groupFixture) (ExtensionTestSpecs, string) {
 			a1 := f.member("a1", "1")
-			return ExtensionTestSpecs{a1, a1}, nil, "same spec pointer more than once"
-		},
-		"invalid resource demand": func(f *groupFixture) (ExtensionTestSpecs, []SchedulerOption, string) {
-			a1, a2 := f.member("a1", "1"), f.member("a2", "1")
-			a2.Resources.ResourcePools = map[string]int{"p": -1}
-			return ExtensionTestSpecs{a1, a2}, []SchedulerOption{WithResourcePoolCapacity(map[string]int{"p": 1})}, "negative demand"
+			return ExtensionTestSpecs{a1, a1}, "same spec pointer more than once"
 		},
 	}
 	for name, build := range tests {
 		t.Run(name+" is rejected before hooks and the group runner", func(t *testing.T) {
 			f := &groupFixture{}
-			specs, opts, wantErr := build(f)
+			specs, wantErr := build(f)
 			beforeAll := 0
 			for _, s := range specs {
 				if s != nil {
 					s.beforeAll = append(s.beforeAll, &OneTimeTask{fn: func() { beforeAll++ }})
 				}
 			}
-			results, err := specs.Run(context.Background(), &recordingWriter{}, 1, opts...)
+			results, err := specs.RunOrderedGroup(context.Background(), &recordingWriter{})
 			assert.ErrorContains(t, err, wantErr)
 			assert.Nil(t, results)
 			assert.Zero(t, beforeAll)

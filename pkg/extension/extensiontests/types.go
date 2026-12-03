@@ -74,9 +74,9 @@ type ExtensionTestSpec struct {
 	RunParallel func(ctx context.Context) *ExtensionTestResult `json:"-"`
 
 	// OrderedGroup is set when the spec belongs to a container that must run as one unit (Ginkgo's
-	// OrderedGroup decorator). When an invocation (e.g. `run-test -n a -n b`) consists only of members
-	// of one group, they run together through OrderedGroup.Run, in definition order, and share
-	// BeforeAll/AfterAll state.
+	// OrderedGroup decorator). When a `run-test -n a -n b` invocation consists only of members of one
+	// group, they run together through ExtensionTestSpecs.RunOrderedGroup, in definition order, and share
+	// BeforeAll/AfterAll state. Run (and so run-suite) still runs each spec on its own.
 	OrderedGroup *OrderedGroup `json:"orderedGroup,omitempty"`
 
 	// Timeout is the maximum duration for this test. If set, it overrides the default 90-minute
