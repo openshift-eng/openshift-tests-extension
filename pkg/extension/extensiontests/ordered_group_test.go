@@ -295,3 +295,46 @@ func TestExtensionTestSpecs_Run_OrderedGroupValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionTestSpecs_OrderedGroupsWithMultipleMembers(t *testing.T) {
+	f := &groupFixture{}
+	tests := map[string]struct {
+		specs ExtensionTestSpecs
+		want  []OrderedGroupMembers
+	}{
+		"no specs": {},
+		"specs without a group": {
+			specs: ExtensionTestSpecs{f.plain("p1"), f.plain("p2")},
+		},
+		"a single member": {
+			specs: ExtensionTestSpecs{f.member("a1", "1"), f.plain("p")},
+		},
+		"members without an ID are ignored": {
+			specs: ExtensionTestSpecs{f.member("a1", ""), f.member("a2", "")},
+		},
+		"two or more members, members of other specs interleaved": {
+			specs: ExtensionTestSpecs{f.member("a1", "1"), f.plain("p"), f.member("a2", "1"), f.member("a3", "1")},
+			want:  []OrderedGroupMembers{{Group: &OrderedGroup{ID: "1", Name: "group 1"}, Count: 3}},
+		},
+		"several groups keep first-appearance order, single members are dropped": {
+			specs: ExtensionTestSpecs{
+				f.member("b1", "2"), f.member("a1", "1"), f.member("c1", "3"), f.member("a2", "1"), f.member("b2", "2"),
+			},
+			want: []OrderedGroupMembers{
+				{Group: &OrderedGroup{ID: "2", Name: "group 2"}, Count: 2},
+				{Group: &OrderedGroup{ID: "1", Name: "group 1"}, Count: 2},
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := tt.specs.OrderedGroupsWithMultipleMembers()
+			require.Len(t, got, len(tt.want))
+			for i, w := range tt.want {
+				assert.Equal(t, w.Group.ID, got[i].Group.ID)
+				assert.Equal(t, w.Group.Name, got[i].Group.Name)
+				assert.Equal(t, w.Count, got[i].Count)
+			}
+		})
+	}
+}
