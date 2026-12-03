@@ -110,22 +110,19 @@ func TestOrderedGroupRunIgnoresNonMembers(t *testing.T) {
 	assert.Equal(t, []*ext.ExtensionTestResult{nil}, results)
 }
 
-func TestMatchReports(t *testing.T) {
+func TestReportPoolTake(t *testing.T) {
 	report := func(text string, line int) types.SpecReport {
 		return types.SpecReport{LeafNodeText: text, LeafNodeLocation: loc(line)}
 	}
-	members := []groupMember{
-		{spec: fakeSpec{text: "entry"}, leafLocation: loc(10).String()},
-		{spec: fakeSpec{text: "entry"}, leafLocation: loc(10).String()},
-		{spec: fakeSpec{text: "other"}, leafLocation: loc(20).String()},
-		{spec: fakeSpec{text: "missing"}, leafLocation: loc(30).String()},
+	member := func(text string, line int) groupMember {
+		return groupMember{spec: fakeSpec{text: text}, leafLocation: loc(line).String()}
 	}
 	reports := types.SpecReports{report("other", 20), report("entry", 10), report("entry", 11), report("entry", 10)}
+	pool := newReportPool(reports)
 
-	matched := matchReports(reports, members)
-	require.Len(t, matched, 4)
-	assert.Same(t, &reports[1], matched[0], "first match wins")
-	assert.Same(t, &reports[3], matched[1], "a report is used once; same text at another location doesn't match")
-	assert.Same(t, &reports[0], matched[2])
-	assert.Nil(t, matched[3])
+	assert.Same(t, &reports[1], pool.take(member("entry", 10)), "first match wins")
+	assert.Same(t, &reports[3], pool.take(member("entry", 10)), "a report is used once; same text at another location doesn't match")
+	assert.Nil(t, pool.take(member("entry", 10)), "no unused report left")
+	assert.Same(t, &reports[0], pool.take(member("other", 20)))
+	assert.Nil(t, pool.take(member("missing", 30)))
 }

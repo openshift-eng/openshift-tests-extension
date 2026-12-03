@@ -59,23 +59,22 @@ func (g *orderedGroups) err() error {
 // specs behind the members.
 type orderedGroup struct {
 	info    *ext.OrderedGroup
-	members map[*ext.ExtensionTestSpec]groupMember
+	members []groupMember // in definition order
 	names   sets.Set[string]
 	runner  *ginkgoRunner
 }
 
-// groupMember is the Ginkgo side of one member of an ordered group.
+// groupMember pairs a member of an ordered group with the Ginkgo spec it runs.
 type groupMember struct {
+	test         *ext.ExtensionTestSpec
 	spec         types.TestSpec
 	leafLocation string // code location of the It, used to match the spec report
-	index        int    // position in definition order
 }
 
 func newOrderedGroup(runner *ginkgoRunner, id, name string) *orderedGroup {
 	group := &orderedGroup{
-		members: map[*ext.ExtensionTestSpec]groupMember{},
-		names:   sets.New[string](),
-		runner:  runner,
+		names:  sets.New[string](),
+		runner: runner,
 	}
 	group.info = &ext.OrderedGroup{ID: id, Name: name, Run: group.run}
 	return group
@@ -90,11 +89,11 @@ func (g *orderedGroup) add(testCase *ext.ExtensionTestSpec, spec types.TestSpec)
 	g.names.Insert(testCase.Name)
 
 	locations := spec.CodeLocations()
-	g.members[testCase] = groupMember{
+	g.members = append(g.members, groupMember{
+		test:         testCase,
 		spec:         spec,
 		leafLocation: locations[len(locations)-1].String(),
-		index:        len(g.members),
-	}
+	})
 	return nil
 }
 
@@ -102,67 +101,71 @@ func (g *orderedGroup) add(testCase *ext.ExtensionTestSpec, spec types.TestSpec)
 // and specs after a failure are skipped. It implements ext.OrderedGroup.Run: results are index-aligned
 // with tests, and a test that isn't a member of the group or got no report gets nil.
 func (g *orderedGroup) run(_ context.Context, tests ext.ExtensionTestSpecs) []*ext.ExtensionTestResult {
-	// Positions in tests of the members to run, sorted into definition order.
-	var order []int
+	positions := make(map[*ext.ExtensionTestSpec]int, len(tests))
 	for i, test := range tests {
-		if _, ok := g.members[test]; ok {
-			order = append(order, i)
+		positions[test] = i
+	}
+
+	// Walking g.members keeps definition order, whatever the order of tests.
+	var members []groupMember
+	var ginkgoSpecs []types.TestSpec
+	for _, m := range g.members {
+		if _, requested := positions[m.test]; requested {
+			members = append(members, m)
+			ginkgoSpecs = append(ginkgoSpecs, m.spec)
 		}
 	}
-	slices.SortFunc(order, func(a, b int) int { return g.members[tests[a]].index - g.members[tests[b]].index })
 
-	members := make([]groupMember, len(order))
-	ginkgoSpecs := make([]types.TestSpec, len(order))
-	for i, pos := range order {
-		members[i] = g.members[tests[pos]]
-		ginkgoSpecs[i] = members[i].spec
-	}
+	reports, err := g.runner.runSpecGroup(ginkgoSpecs)
+	pool := newReportPool(reports)
 
 	results := make([]*ext.ExtensionTestResult, len(tests))
-	reports, err := g.runner.runSpecGroup(ginkgoSpecs)
-	if err != nil {
-		for _, pos := range order {
-			results[pos] = &ext.ExtensionTestResult{
-				Result: ext.ResultFailed,
-				Error:  fmt.Sprintf("couldn't configure ginkgo: %v", err),
-			}
+	for _, m := range members {
+		var result *ext.ExtensionTestResult
+		if err != nil {
+			result = &ext.ExtensionTestResult{Result: ext.ResultFailed, Error: fmt.Sprintf("couldn't configure ginkgo: %v", err)}
+		} else if report := pool.take(m); report != nil {
+			result = groupReportToResult(m.test.Name, report)
 		}
-		return results
-	}
-
-	for i, report := range matchReports(reports, members) {
-		if report == nil {
-			continue
-		}
-		result := &ext.ExtensionTestResult{Name: tests[order[i]].Name}
-		specReportToResult(result, *report)
-		if !report.StartTime.IsZero() {
-			result.StartTime = dbtime.Ptr(report.StartTime.UTC())
-		}
-		if !report.EndTime.IsZero() {
-			result.EndTime = dbtime.Ptr(report.EndTime.UTC())
-		}
-		results[order[i]] = result
+		results[positions[m.test]] = result
 	}
 	return results
 }
 
-// matchReports returns the report of each member, index-aligned with members, or nil for a member without
-// one. It matches on the leaf location and the full text: text alone is ambiguous for members with the
-// same text, e.g. table entries. Each report is used once.
-func matchReports(reports types.SpecReports, members []groupMember) []*types.SpecReport {
-	matched := make([]*types.SpecReport, len(members))
-	used := make([]bool, len(reports))
-	for i, m := range members {
-		for j := range reports {
-			if !used[j] && reports[j].LeafNodeLocation.String() == m.leafLocation && reports[j].FullText() == m.spec.Text() {
-				used[j] = true
-				matched[i] = &reports[j]
-				break
-			}
+// groupReportToResult converts the report of a group member, keeping the report's own start and end time.
+func groupReportToResult(name string, report *types.SpecReport) *ext.ExtensionTestResult {
+	result := &ext.ExtensionTestResult{Name: name}
+	specReportToResult(result, *report)
+	if !report.StartTime.IsZero() {
+		result.StartTime = dbtime.Ptr(report.StartTime.UTC())
+	}
+	if !report.EndTime.IsZero() {
+		result.EndTime = dbtime.Ptr(report.EndTime.UTC())
+	}
+	return result
+}
+
+// reportPool hands out the spec reports of a group run to the members, each report at most once.
+type reportPool struct {
+	reports types.SpecReports
+	used    []bool
+}
+
+func newReportPool(reports types.SpecReports) *reportPool {
+	return &reportPool{reports: reports, used: make([]bool, len(reports))}
+}
+
+// take returns the first unused report of the member, or nil if there is none. It matches on the leaf
+// location and the full text: text alone is ambiguous for members with the same text, e.g. table entries.
+func (p *reportPool) take(m groupMember) *types.SpecReport {
+	for i := range p.reports {
+		report := &p.reports[i]
+		if !p.used[i] && report.LeafNodeLocation.String() == m.leafLocation && report.FullText() == m.spec.Text() {
+			p.used[i] = true
+			return report
 		}
 	}
-	return matched
+	return nil
 }
 
 // validateOrderedGroupPlacement fails when the spec carries the OrderedGroup label but its outermost Ordered
