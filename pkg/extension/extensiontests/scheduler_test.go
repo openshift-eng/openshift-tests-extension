@@ -3,6 +3,7 @@ package extensiontests
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -1067,6 +1068,52 @@ func TestScheduler_PoolOverflowCapExactValue(t *testing.T) {
 	}
 	if snap.ActiveCount != 0 {
 		t.Errorf("after double-complete, activeCount should be 0, got %d", snap.ActiveCount)
+	}
+}
+
+func TestScheduler_MarkTestCompleteWarning(t *testing.T) {
+	// Keep this test sequential because it captures process stderr.
+	scheduler := mustNewScheduler(t, []*ExtensionTestSpec{newTestSpec("running", Isolation{}), newTestSpec("finished", Isolation{})})
+	running := scheduler.GetNextTestToRun(context.Background())
+	finished := scheduler.GetNextTestToRun(context.Background())
+	if running == nil || finished == nil {
+		t.Fatal("expected both specs to be dispatched")
+	}
+	scheduler.MarkTestComplete(finished)
+
+	for _, tc := range []struct {
+		name string
+		spec *ExtensionTestSpec
+		warn bool
+	}{
+		{"nil", nil, false},
+		{"never dispatched", newTestSpec("other", Isolation{}), true},
+		{"normal", running, false},
+		{"already completed", finished, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer capture.Close()
+			stderr := os.Stderr
+			os.Stderr = capture
+			defer func() { os.Stderr = stderr }()
+
+			scheduler.MarkTestComplete(tc.spec)
+			got, err := os.ReadFile(capture.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if tc.warn {
+				want = "[scheduler] WARNING: MarkTestComplete called without an outstanding reservation (spec never dispatched or already completed)\n"
+			}
+			if string(got) != want {
+				t.Errorf("stderr = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
