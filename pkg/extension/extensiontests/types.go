@@ -73,6 +73,12 @@ type ExtensionTestSpec struct {
 	// in the child's environment.
 	RunParallel func(ctx context.Context) *ExtensionTestResult `json:"-"`
 
+	// OrderedGroup is set when the spec belongs to a container that must run as one unit (Ginkgo's
+	// OrderedGroup decorator). When a `run-test -n a -n b` invocation consists only of members of one
+	// group, they run together through ExtensionTestSpecs.RunOrderedGroup, in definition order, and share
+	// BeforeAll/AfterAll state. Run (and so run-suite) still runs each spec on its own.
+	OrderedGroup *OrderedGroup `json:"orderedGroup,omitempty"`
+
 	// Timeout is the maximum duration for this test. If set, it overrides the default 90-minute
 	// timeout used by SpawnProcessToRunTest. This is typically populated from Suite.TestTimeout.
 	Timeout time.Duration `json:"-"`
@@ -88,6 +94,20 @@ type ExtensionTestSpec struct {
 	afterEach   []*TestResultTask
 	beforeEach  []*SpecTask
 	beforeSpawn []*BeforeSpawnTask
+}
+
+// OrderedGroup identifies the ordered container a spec belongs to.
+type OrderedGroup struct {
+	// ID identifies the group. It is opaque and only unique within one listing of one binary: never
+	// persist it or compare it across processes, binaries or builds.
+	ID string `json:"id"`
+	// Name is the full text of the group's container.
+	Name string `json:"name"`
+	// Run runs the given members of the group in-process, in a single run and in definition order
+	// (whatever their order in members), so that state shared by the group (e.g. BeforeAll) is set
+	// up once. It must not call back into `ote-binary run-test`. It returns results index-aligned
+	// with members; a nil entry means the member produced no result.
+	Run func(ctx context.Context, members ExtensionTestSpecs) []*ExtensionTestResult `json:"-"`
 }
 
 type Resources struct {
