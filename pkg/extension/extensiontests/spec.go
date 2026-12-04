@@ -208,7 +208,14 @@ func (specs ExtensionTestSpecs) Run(ctx context.Context, w ResultWriter, maxConc
 	// with a single test to execute. This means that to avoid infinite recursion, when requesting a
 	// single test to run we need to run it in process.
 	runSingleSpec := len(specs) == 1
-	return specs.execute(w, opts, func(scheduler Scheduler, recorder *resultRecorder) {
+
+	// Create scheduler before BeforeAll hooks so validation errors don't leave
+	// setup side effects without cleanup.
+	scheduler, err := NewScheduler(specs, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create scheduler: %w", err)
+	}
+	return specs.execute(w, func(recorder *resultRecorder) {
 		runScheduled(ctx, scheduler, maxConcurrent, runSingleSpec, recorder)
 	})
 }
@@ -280,25 +287,21 @@ func (specs ExtensionTestSpecs) RunOrderedGroup(ctx context.Context, w ResultWri
 	if group == nil {
 		return nil, fmt.Errorf("specs are not two or more members of one ordered group")
 	}
-	return specs.execute(w, nil, func(_ Scheduler, recorder *resultRecorder) {
+	// Validate before BeforeAll hooks, like Run, so errors don't leave setup side effects without cleanup.
+	if err := validateSpecs(specs); err != nil {
+		return nil, err
+	}
+	return specs.execute(w, func(recorder *resultRecorder) {
 		runOrderedGroup(ctx, group, specs, recorder)
 	})
 }
 
-// execute runs the steps shared by Run and RunOrderedGroup around run: validation, BeforeAll, AfterAll
-// and the result summary.
-func (specs ExtensionTestSpecs) execute(w ResultWriter, opts []SchedulerOption, run func(Scheduler, *resultRecorder)) ([]*ExtensionTestResult, error) {
-	// Create scheduler before BeforeAll hooks so validation errors don't leave
-	// setup side effects without cleanup. This also validates the specs (nil, duplicates, resource
-	// demands) for ordered groups, which don't dispatch through it.
-	scheduler, err := NewScheduler(specs, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create scheduler: %w", err)
-	}
-
+// execute runs the steps shared by Run and RunOrderedGroup around run: BeforeAll, AfterAll and the
+// result summary. The specs must have been validated.
+func (specs ExtensionTestSpecs) execute(w ResultWriter, run func(*resultRecorder)) ([]*ExtensionTestResult, error) {
 	recorder := newResultRecorder(w, len(specs))
 	specs.runBeforeAll()
-	run(scheduler, recorder)
+	run(recorder)
 	specs.runAfterAll()
 	return recorder.finish()
 }

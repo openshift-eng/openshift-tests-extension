@@ -94,6 +94,22 @@ type testScheduler struct {
 	accessor         func(Scheduler)
 }
 
+// validateSpecs rejects nil specs and duplicate spec pointers. A pointer identifies one execution of a
+// spec, so it can't be used twice in one run.
+func validateSpecs(tests []*ExtensionTestSpec) error {
+	seen := make(map[*ExtensionTestSpec]struct{}, len(tests))
+	for _, test := range tests {
+		if test == nil {
+			return fmt.Errorf("test spec must not be nil")
+		}
+		if _, exists := seen[test]; exists {
+			return fmt.Errorf("test %q uses the same spec pointer more than once", test.Name)
+		}
+		seen[test] = struct{}{}
+	}
+	return nil
+}
+
 // specReservation is the isolation and pool state recorded when a spec is
 // dispatched. MarkTestComplete releases this snapshot rather than the live spec,
 // so BeforeSpawn (or any other mutation) cannot strand queued tests.
@@ -111,15 +127,8 @@ type specReservation struct {
 // references only defined pools, and has non-negative demand. Nil specs and duplicate
 // spec pointers are rejected.
 func NewScheduler(tests []*ExtensionTestSpec, opts ...SchedulerOption) (Scheduler, error) {
-	seen := make(map[*ExtensionTestSpec]struct{}, len(tests))
-	for _, test := range tests {
-		if test == nil {
-			return nil, fmt.Errorf("test spec must not be nil")
-		}
-		if _, exists := seen[test]; exists {
-			return nil, fmt.Errorf("test %q uses the same spec pointer more than once", test.Name)
-		}
-		seen[test] = struct{}{}
+	if err := validateSpecs(tests); err != nil {
+		return nil, err
 	}
 
 	ts := &testScheduler{
