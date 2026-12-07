@@ -15,6 +15,8 @@ import (
 
 	"github.com/openshift-eng/openshift-tests-extension/pkg/dbtime"
 	"github.com/openshift-eng/openshift-tests-extension/pkg/extension/extensiontests"
+	"github.com/openshift-eng/openshift-tests-extension/pkg/flags"
+	"github.com/openshift-eng/openshift-tests-extension/pkg/images"
 )
 
 // parentGracePeriod is extra time the parent waits beyond the child's
@@ -45,7 +47,11 @@ func spawnProcess(ctx context.Context, testName string, timeout time.Duration, e
 	stderr := &bytes.Buffer{}
 
 	start := time.Now()
-	command := exec.CommandContext(longerCtx, os.Args[0], "run-test", "--output=json", fmt.Sprintf("--timeout=%s", timeout), testName)
+	args := []string{"run-test", "--output=json", fmt.Sprintf("--timeout=%s", timeout)}
+	if path := images.MirroredImagesPath(); path != "" {
+		args = append(args, "--"+flags.MirroredImagesFlag, path)
+	}
+	command := exec.CommandContext(longerCtx, os.Args[0], append(args, testName)...)
 	command.Stdout = stdout
 	command.Stderr = stderr
 	mergedEnv, err := mergeEnv(os.Environ(), envWithSpawnedChildMarker(env))
