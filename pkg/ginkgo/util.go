@@ -174,6 +174,34 @@ func Blocking() ginkgo.Labels {
 	return ginkgo.Label(fmt.Sprintf("Lifecycle:%s", ext.LifecycleBlocking))
 }
 
+// Suites declares that a test belongs to the named suites. Each name
+// becomes a "suite:<name>" ginkgo label, which static suite qualifiers
+// select on, for example
+// test.labels.has("suite:openshift/conformance/parallel/stable-05").
+// Labels are not part of the test name, so changing a test's suites
+// never affects its result history.
+func Suites(names ...string) ginkgo.Labels {
+	labels := make([]string, 0, len(names))
+	for _, name := range names {
+		labels = append(labels, fmt.Sprintf("suite:%s", name))
+	}
+	return ginkgo.Label(labels...)
+}
+
+// GetSuites returns the suite names carried by the given labels, i.e.
+// the values of every "suite:<name>" label.
+func GetSuites(labels ginkgo.Labels) []string {
+	var suites []string
+	for _, label := range labels {
+		res := strings.SplitN(label, ":", 2)
+		if len(res) != 2 || !strings.EqualFold(res[0], "suite") {
+			continue
+		}
+		suites = append(suites, res[1])
+	}
+	return suites
+}
+
 func GetLifecycle(labels ginkgo.Labels) ext.Lifecycle {
 	for _, label := range labels {
 		res := strings.Split(label, ":")
