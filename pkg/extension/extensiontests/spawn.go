@@ -57,6 +57,18 @@ func SpawnProcessToRunTest(ctx context.Context, testName string, timeout time.Du
 	return SpawnProcessToRunTestWithEnv(ctx, testName, timeout, nil)
 }
 
+// spawnProcessToRunGroup runs the named members of one group in a single child process
+// (`run-test --require-group`) and returns exactly one result per requested name, in request order.
+// A member without a (valid) report becomes a failure that carries the child's output.
+func spawnProcessToRunGroup(ctx context.Context, members ExtensionTestSpecs, timeout time.Duration, env map[string]string) []*ExtensionTestResult {
+	args := append(runTestArgs(JSONL, timeout, members[0].Source), "--require-group")
+	for _, member := range members {
+		args = append(args, "-n", member.Name)
+	}
+	stdout, stderr, start, end, cmdErr := runChild(ctx, timeout, env, args)
+	return DecodeGroupResults(members, stdout.Bytes(), stderr.Bytes(), cmdErr, start, end)
+}
+
 func runTestArgs(format ResultFormat, timeout time.Duration, component string) []string {
 	args := []string{"run-test", "--output=" + string(format), fmt.Sprintf("--timeout=%s", timeout)}
 	if component != "" {
@@ -118,6 +130,103 @@ func runChild(ctx context.Context, timeout time.Duration, env map[string]string,
 		cmdErr = errors.Join(cmdErr, err)
 	}
 	return stdout, stderr, start, time.Now().UTC(), cmdErr
+}
+
+// DecodeGroupResults returns one result per selected member in request order.
+// Only stdout carries JSONL records. Both streams are retained for diagnostics.
+func DecodeGroupResults(members ExtensionTestSpecs, stdout, stderr []byte, cmdErr error, start, end time.Time) []*ExtensionTestResult {
+	requested := make(map[string]bool, len(members))
+	for _, m := range members {
+		requested[m.Name] = true
+	}
+	records := make(map[string][]*ExtensionTestResult)
+	var unexpected []string
+	for line := range bytes.SplitSeq(stdout, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var r ExtensionTestResult
+		if json.Unmarshal(line, &r) != nil || r.Name == "" || r.Result == "" {
+			continue
+		}
+		if !requested[r.Name] {
+			unexpected = append(unexpected, r.Name)
+			continue
+		}
+		records[r.Name] = append(records[r.Name], &r)
+	}
+
+	failure := func(m *ExtensionTestSpec, problem string) *ExtensionTestResult {
+		r := newTestResult(m.Name, ResultFailed, start, end, bytes.NewBuffer(stdout), bytes.NewBuffer(stderr))
+		r.Lifecycle = m.Lifecycle
+		if i := strings.Index(r.Output, "FRAMEWORK INITIALIZATION FAILED:"); i >= 0 {
+			line, _, _ := strings.Cut(r.Output[i:], "\n")
+			r.Error = line
+		}
+		r.Error = strings.TrimSpace(problem + "\n" + r.Error)
+		if cmdErr != nil {
+			r.Error += fmt.Sprintf("\nCommand error: %v", cmdErr)
+		}
+		return r
+	}
+
+	results := make([]*ExtensionTestResult, len(members))
+	var protocolFailures []int
+	var terminalFailure bool
+	for i, m := range members {
+		var problem string
+		switch found := records[m.Name]; len(found) {
+		case 0:
+			problem = "the group child produced no result for the test"
+		case 1:
+			r := found[0]
+			switch r.Result {
+			case ResultPassed, ResultFailed, ResultSkipped:
+				if m.Lifecycle != "" {
+					r.Lifecycle = m.Lifecycle
+				}
+				if r.StartTime == nil {
+					r.StartTime = dbtime.Ptr(start)
+				}
+				if r.EndTime == nil {
+					r.EndTime = dbtime.Ptr(end)
+				}
+				if r.Duration == 0 {
+					r.Duration = time.Time(*r.EndTime).Sub(time.Time(*r.StartTime)).Milliseconds()
+				}
+				results[i] = r
+				terminalFailure = terminalFailure || (r.Result == ResultFailed && r.Lifecycle.IsTerminal())
+				continue
+			default:
+				problem = fmt.Sprintf("the group child produced an invalid result type %q for the test", r.Result)
+			}
+		default:
+			problem = fmt.Sprintf("the group child produced %d results for the test", len(found))
+		}
+		results[i] = failure(m, problem)
+		protocolFailures = append(protocolFailures, i)
+	}
+
+	var problem string
+	if len(unexpected) > 0 {
+		problem = "the group child reported unrequested tests: " + strings.Join(unexpected, ", ")
+	} else if cmdErr != nil && !terminalFailure && len(protocolFailures) == 0 {
+		problem = "the group child exited unsuccessfully without reporting a blocking failure"
+	}
+	if problem != "" {
+		if len(protocolFailures) > 0 {
+			for _, i := range protocolFailures {
+				results[i].Error += "\n" + problem
+			}
+		} else {
+			// A group-wide protocol failure cannot be attributed to a particular member.
+			for i, m := range members {
+				results[i] = failure(m, problem)
+			}
+		}
+	}
+	return results
 }
 
 // handleSubprocessResult validates the result type from a parsed subprocess output.
