@@ -1,11 +1,9 @@
-package ginkgo
+package extensiontests
 
 import (
 	"bytes"
 	"testing"
 	"time"
-
-	"github.com/openshift-eng/openshift-tests-extension/pkg/extension/extensiontests"
 )
 
 func TestExtractJSON(t *testing.T) {
@@ -500,8 +498,8 @@ func TestNewTestResultFromOutput_StdoutPollution(t *testing.T) {
 // result with the correct test name, timing, and diagnostic captured in Error.
 func TestHandleSubprocessResult(t *testing.T) {
 	t.Run("known result types are returned unchanged", func(t *testing.T) {
-		for _, r := range []extensiontests.Result{extensiontests.ResultPassed, extensiontests.ResultFailed, extensiontests.ResultSkipped} {
-			parsed := &extensiontests.ExtensionTestResult{Name: "original-name", Result: r}
+		for _, r := range []Result{ResultPassed, ResultFailed, ResultSkipped} {
+			parsed := &ExtensionTestResult{Name: "original-name", Result: r}
 			got := handleSubprocessResult(parsed, "requested-name", time.Time{}, time.Time{}, &bytes.Buffer{}, &bytes.Buffer{})
 			if got != parsed {
 				t.Errorf("result %q: expected same pointer back, got a different result", r)
@@ -516,14 +514,14 @@ func TestHandleSubprocessResult(t *testing.T) {
 		stdout := bytes.NewBufferString(`{"kind":"PodList","apiVersion":"v1","items":[]}` + "\n")
 		stderr := &bytes.Buffer{}
 
-		parsed := &extensiontests.ExtensionTestResult{Name: "wrong-name-from-polluted-json", Result: extensiontests.Result("")}
+		parsed := &ExtensionTestResult{Name: "wrong-name-from-polluted-json", Result: Result("")}
 		result := handleSubprocessResult(parsed, requestedName, start, end, stdout, stderr)
 
 		if result.Name != requestedName {
 			t.Errorf("result.Name = %q, want %q", result.Name, requestedName)
 		}
-		if result.Result != extensiontests.ResultFailed {
-			t.Errorf("result.Result = %q, want %q", result.Result, extensiontests.ResultFailed)
+		if result.Result != ResultFailed {
+			t.Errorf("result.Result = %q, want %q", result.Result, ResultFailed)
 		}
 		if result.Error == "" {
 			t.Error("result.Error is empty; expected stderr diagnostic to be captured")
