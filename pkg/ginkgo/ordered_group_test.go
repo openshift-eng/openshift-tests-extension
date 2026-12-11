@@ -1,3 +1,6 @@
+// Unit tests of the Ginkgo adapter for ordered groups, on fake specs: placement and lifecycle checks at
+// listing time, report matching and the suite-failure rule. Running real Ginkgo groups is covered by
+// test/acceptance and by the fork's own tests.
 package ginkgo
 
 import (

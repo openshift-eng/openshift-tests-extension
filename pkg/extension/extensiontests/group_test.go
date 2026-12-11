@@ -1,3 +1,7 @@
+// Unit tests of group execution in extensiontests, without child processes: the controller role (Run plans
+// units and dispatches a group through spawnGroup, replaced by spawnRecorder), the child role (RunGroup
+// calls the group runner, replaced by groupFixture), and DecodeGroupResults. test/acceptance runs the same
+// paths with a real binary.
 package extensiontests
 
 import (

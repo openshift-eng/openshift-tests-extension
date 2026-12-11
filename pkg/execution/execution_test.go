@@ -1,3 +1,5 @@
+// Unit tests of the framework-independent scheduling blocks: grouping, requirement merging, the first-fit
+// resource scheduler and the worker loop.
 package execution
 
 import (
