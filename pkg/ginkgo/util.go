@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -172,6 +173,89 @@ func Slow() ginkgo.Labels {
 
 func Blocking() ginkgo.Labels {
 	return ginkgo.Label(fmt.Sprintf("Lifecycle:%s", ext.LifecycleBlocking))
+}
+
+// Suites declares that a test belongs to the named suites. Each name
+// becomes a ginkgo label via SuiteLabel, which static suite qualifiers
+// select on via SuiteQualifier — callers and qualifier authors never
+// handle the label encoding directly. Labels are not part of the test
+// name, so changing a test's suites never affects its result history.
+//
+// Suite names must consist of letters, digits, '-', '_' and '/'.
+// Suites panics on any other name so the error surfaces at the call
+// site instead of at spec registration or as a silently unsatisfiable
+// qualifier, mirroring MustLifecycle.
+func Suites(names ...string) ginkgo.Labels {
+	labels := make([]string, 0, len(names))
+	for _, name := range names {
+		labels = append(labels, SuiteLabel(name))
+	}
+	return ginkgo.Label(labels...)
+}
+
+// SuiteLabel returns the ginkgo label that represents membership in the
+// named suite. The encoding of the name is an implementation detail of
+// this package (GetSuites decodes it back); prefer SuiteQualifier when
+// writing a suite's CEL expression.
+func SuiteLabel(name string) string {
+	return "suite:" + suiteLabel(name)
+}
+
+// SuiteQualifier returns a CEL qualifier expression that selects tests
+// declaring membership in the named suite, for a suite's Qualifiers:
+//
+//	Qualifiers: []string{SuiteQualifier("openshift/conformance/parallel/stable-05")}
+//
+// The expression is written against the top-level "labels" variable,
+// which the extension CEL environment declares as a list of strings.
+func SuiteQualifier(name string) string {
+	return fmt.Sprintf(`labels.exists(l, l==%q)`, SuiteLabel(name))
+}
+
+// GetSuites returns the suite names carried by the given labels, i.e.
+// every suite label decoded back to its suite name.
+func GetSuites(labels ginkgo.Labels) []string {
+	var suites []string
+	for _, label := range labels {
+		res := strings.SplitN(label, ":", 2)
+		if len(res) != 2 || !strings.EqualFold(res[0], "suite") {
+			continue
+		}
+		suites = append(suites, suiteName(res[1]))
+	}
+	return suites
+}
+
+// suiteNameRe bounds suite names to the characters that are safe in both
+// a ginkgo label value and a CEL string literal: letters, digits, '-',
+// '_' and '/' (which suiteLabel encodes as '.'). In particular this
+// excludes quotes and backslashes, which would break the CEL expression
+// SuiteQualifier builds, and whitespace, which ginkgo trims from labels
+// at registration — a trailing space would otherwise make a test's label
+// and its suite's qualifier silently disagree.
+var suiteNameRe = regexp.MustCompile(`^[a-zA-Z0-9/_-]+$`)
+
+// suiteLabel encodes a suite name as a ginkgo label value: '/' becomes
+// '.', since ginkgo's ValidateAndCleanupLabel rejects '/' among
+// "&|!,()/". A name containing '.' is rejected before the replacement,
+// because '.' is reserved as the encoding of '/' and a pre-existing '.'
+// would not round-trip. Names are further bounded by suiteNameRe.
+func suiteLabel(name string) string {
+	if name == "" {
+		panic(fmt.Sprintf("invalid suite name: %q", name))
+	}
+	if strings.Contains(name, ".") {
+		panic(fmt.Sprintf("invalid suite name %q: must not contain '.', which is reserved as the label encoding of '/'", name))
+	}
+	if !suiteNameRe.MatchString(name) {
+		panic(fmt.Sprintf("invalid suite name: %q (must match %s)", name, suiteNameRe))
+	}
+	return strings.ReplaceAll(name, "/", ".")
+}
+
+// suiteName decodes a suite label value back to its suite name.
+func suiteName(label string) string {
+	return strings.ReplaceAll(label, ".", "/")
 }
 
 func GetLifecycle(labels ginkgo.Labels) ext.Lifecycle {
