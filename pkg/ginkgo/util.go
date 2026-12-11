@@ -142,7 +142,7 @@ func BuildExtensionTestSpecsFromOpenShiftGinkgoSuite(selectFns ...ext.SelectFunc
 				return result
 			},
 		}
-		testCase.RunParallel = runParallelWithSpecEnv(testCase, name)
+		testCase.RunParallel = runParallelWithSpecEnv(testCase)
 		specs = append(specs, testCase)
 	})
 
@@ -195,17 +195,16 @@ func MustLifecycle(l string) ext.Lifecycle {
 	}
 }
 
-// runParallelWithSpecEnv returns a RunParallel func that reads the spec's Env and
-// Timeout at invocation time, so BeforeSpawn mutations are visible to the child.
-func runParallelWithSpecEnv(testCase *ext.ExtensionTestSpec, name string) func(ctx context.Context) *ext.ExtensionTestResult {
-	// Reads testCase.Env at call time so BeforeSpawn mutations are visible.
+// runParallelWithSpecEnv returns a RunParallel func that reads the spec's Name, Source, Env and Timeout
+// at call time, so BeforeSpawn mutations and renames after registration are visible.
+func runParallelWithSpecEnv(testCase *ext.ExtensionTestSpec) func(ctx context.Context) *ext.ExtensionTestResult {
 	// NewScheduler rejects duplicate spec pointers, so this spec has one execution.
 	return func(ctx context.Context) *ext.ExtensionTestResult {
-		timeout := 90 * time.Minute
-		if testCase.Timeout > 0 {
-			timeout = testCase.Timeout
+		spec := *testCase
+		if spec.Timeout <= 0 {
+			spec.Timeout = ext.DefaultSpawnTimeout
 		}
-		return SpawnProcessToRunTestWithEnv(ctx, name, timeout, testCase.Env)
+		return ext.SpawnProcessToRunSpec(ctx, &spec)
 	}
 }
 

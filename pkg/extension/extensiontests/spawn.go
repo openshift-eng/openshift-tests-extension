@@ -23,18 +23,54 @@ import (
 // (e.g. via NodeTimeout) before the parent escalates.
 const parentGracePeriod = 2 * time.Minute
 
+// DefaultSpawnTimeout is the timeout of a spawned test that has no timeout of its own.
+const DefaultSpawnTimeout = 90 * time.Minute
+
 // SpawnProcessToRunTestWithEnv runs one test in a child `run-test` process of the current binary, merging
-// environment variables into the child process on top of os.Environ().
-// A nil or empty env inherits the parent environment plus SpawnedChildEnv.
+// extra environment variables on top of os.Environ(). A nil or empty env inherits the parent environment
+// plus SpawnedChildEnv.
 func SpawnProcessToRunTestWithEnv(ctx context.Context, testName string, timeout time.Duration, env map[string]string) *ExtensionTestResult {
-	return spawnProcess(ctx, testName, timeout, env)
+	return SpawnProcessToRunSpec(ctx, &ExtensionTestSpec{Name: testName, Timeout: timeout, Env: env})
 }
 
+// SpawnProcessToRunSpec runs the registered name in its owning component.
+func SpawnProcessToRunSpec(ctx context.Context, spec *ExtensionTestSpec) *ExtensionTestResult {
+	testName := spec.Name
+	args := runTestArgs(JSON, spec.Timeout, spec.Source)
+	stdout, stderr, start, end, cmdErr := runChild(ctx, spec.Timeout, spec.Env, append(args, testName))
+	// A child may exit nonzero after writing its result. A failed record explains that exit.
+	subcommandResult, parseErr := newTestResultFromOutput(stdout)
+	if parseErr == nil && cmdErr != nil && subcommandResult.Result != ResultFailed {
+		fmt.Fprintf(stderr, "Child reported %q but exited unsuccessfully: %v\n", subcommandResult.Result, cmdErr)
+		return newTestResult(testName, ResultFailed, start, end, stdout, stderr)
+	}
+	if parseErr == nil {
+		return handleSubprocessResult(subcommandResult, testName, start, end, stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "Command Error: %v\n", cmdErr)
+	fmt.Fprintf(stderr, "Deserialization Error: %v\n", parseErr)
+	return newTestResult(testName, ResultFailed, start, end, stdout, stderr)
+}
+
+// SpawnProcessToRunTest is SpawnProcessToRunTestWithEnv without extra environment.
 func SpawnProcessToRunTest(ctx context.Context, testName string, timeout time.Duration) *ExtensionTestResult {
 	return SpawnProcessToRunTestWithEnv(ctx, testName, timeout, nil)
 }
 
-func spawnProcess(ctx context.Context, testName string, timeout time.Duration, env map[string]string) *ExtensionTestResult {
+func runTestArgs(format ResultFormat, timeout time.Duration, component string) []string {
+	args := []string{"run-test", "--output=" + string(format), fmt.Sprintf("--timeout=%s", timeout)}
+	if component != "" {
+		args = append(args, "--component", component)
+	}
+	if path := images.MirroredImagesPath(); path != "" {
+		args = append(args, "--"+flags.MirroredImagesFlag, path)
+	}
+	return args
+}
+
+// runChild re-executes the current binary with args and waits for it. The parent interrupts the child
+// shortly after timeout and aborts it a minute later if it is still hung.
+func runChild(ctx context.Context, timeout time.Duration, env map[string]string, args []string) (stdout, stderr *bytes.Buffer, start, end time.Time, cmdErr error) {
 	parentTimeout := timeout + parentGracePeriod
 	// longerCtx is used to backstop the process, but leave termination up to us if possible to allow a double interrupt
 	longerCtx, longerCancel := context.WithTimeout(ctx, parentTimeout+15*time.Minute)
@@ -42,62 +78,46 @@ func spawnProcess(ctx context.Context, testName string, timeout time.Duration, e
 	timeoutCtx, shorterCancel := context.WithTimeout(longerCtx, parentTimeout)
 	defer shorterCancel()
 
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
+	stdout = &bytes.Buffer{}
+	stderr = &bytes.Buffer{}
 
-	start := time.Now()
-	args := []string{"run-test", "--output=json", fmt.Sprintf("--timeout=%s", timeout)}
-	if path := images.MirroredImagesPath(); path != "" {
-		args = append(args, "--"+flags.MirroredImagesFlag, path)
-	}
-	command := exec.CommandContext(longerCtx, os.Args[0], append(args, testName)...)
+	start = time.Now().UTC()
+	command := exec.CommandContext(longerCtx, os.Args[0], args...)
 	command.Stdout = stdout
 	command.Stderr = stderr
 	mergedEnv, err := mergeEnv(os.Environ(), envWithSpawnedChildMarker(env))
 	if err != nil {
 		fmt.Fprintf(stderr, "Invalid child environment: %v\n", err)
-		return newTestResult(testName, ResultFailed, start, time.Now(), stdout, stderr)
+		return stdout, stderr, start, time.Now().UTC(), err
 	}
 	command.Env = mergedEnv
 
-	err = command.Start()
-	if err != nil {
+	if err := command.Start(); err != nil {
 		fmt.Fprintf(stderr, "Command Start Error: %v\n", err)
-		return newTestResult(testName, ResultFailed, start, time.Now(), stdout, stderr)
+		return stdout, stderr, start, time.Now().UTC(), err
 	}
 
+	childDone := make(chan struct{})
+	defer close(childDone)
 	go func() {
-		// interrupt after timeout, or exit early if the process finishes first
 		select {
-		case <-time.After(parentTimeout):
+		case <-childDone:
+			return
 		case <-timeoutCtx.Done():
-		}
-		if command.Process != nil {
 			_ = command.Process.Signal(syscall.SIGINT)
 		}
-		// Canceled means the process exited and the context was cancelled — no need to escalate
-		if timeoutCtx.Err() == context.Canceled {
-			return
-		}
-		// if the process is hung, send SIGABRT after a grace period for a stack dump
-		<-time.After(time.Minute)
-		if command.Process != nil {
+		select {
+		case <-childDone:
+		case <-time.After(time.Minute):
 			_ = command.Process.Signal(syscall.SIGABRT)
 		}
 	}()
 
-	cmdErr := command.Wait()
-	end := time.Now()
-
-	subcommandResult, parseErr := newTestResultFromOutput(stdout)
-	if parseErr == nil {
-		// even if we have a cmdErr, if we were able to parse the result, trust the output.
-		return handleSubprocessResult(subcommandResult, testName, start, end, stdout, stderr)
+	cmdErr = command.Wait()
+	if err := timeoutCtx.Err(); err != nil {
+		cmdErr = errors.Join(cmdErr, err)
 	}
-
-	fmt.Fprintf(stderr, "Command Error: %v\n", cmdErr)
-	fmt.Fprintf(stderr, "Deserialization Error: %v\n", parseErr)
-	return newTestResult(testName, ResultFailed, start, end, stdout, stderr)
+	return stdout, stderr, start, time.Now().UTC(), cmdErr
 }
 
 // handleSubprocessResult validates the result type from a parsed subprocess output.
@@ -177,7 +197,7 @@ func newTestResult(name string, result Result, start, end time.Time, stdout, std
 	ret := &ExtensionTestResult{
 		Name:      name,
 		Lifecycle: "", // lifecycle is completed one level above this.
-		Duration:  int64(duration),
+		Duration:  duration.Milliseconds(),
 		StartTime: &dbStart,
 		EndTime:   &dbEnd,
 		Result:    result,
