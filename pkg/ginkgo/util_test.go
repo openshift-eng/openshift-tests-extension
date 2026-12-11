@@ -1,6 +1,8 @@
 package ginkgo
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/onsi/ginkgo/v2/types"
@@ -104,14 +106,14 @@ func TestSuites(t *testing.T) {
 		expectedLabel []string
 	}{
 		{
-			name:          "single suite",
+			name:          "single suite encodes slashes as dots",
 			suiteNames:    []string{"openshift/conformance/parallel/candidate-03"},
-			expectedLabel: []string{"suite:openshift/conformance/parallel/candidate-03"},
+			expectedLabel: []string{"suite:openshift.conformance.parallel.candidate-03"},
 		},
 		{
 			name:          "multiple suites",
 			suiteNames:    []string{"openshift/conformance/parallel/stable-05", "openshift/etcd-scaling"},
-			expectedLabel: []string{"suite:openshift/conformance/parallel/stable-05", "suite:openshift/etcd-scaling"},
+			expectedLabel: []string{"suite:openshift.conformance.parallel.stable-05", "suite:openshift.etcd-scaling"},
 		},
 		{
 			name:          "no suites",
@@ -134,6 +136,21 @@ func TestSuites(t *testing.T) {
 	}
 }
 
+func TestSuitesPanicsOnInvalidName(t *testing.T) {
+	// '/' is translated, but characters ginkgo rejects in labels, and the
+	// reserved separators, must fail at the call site.
+	for _, name := range []string{"", "openshift/conformance/test:1", "a/b&c", "a(b)", "a.b/c", "a,b"} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("expected panic for suite name %q", name)
+				}
+			}()
+			Suites(name)
+		})
+	}
+}
+
 func TestGetSuites(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -141,8 +158,8 @@ func TestGetSuites(t *testing.T) {
 		expectedSuites []string
 	}{
 		{
-			name:           "suite labels are extracted",
-			labels:         []string{"Lifecycle:informing", "suite:openshift/conformance/parallel/active-02"},
+			name:           "suite labels are decoded back to suite names",
+			labels:         []string{"Lifecycle:informing", "suite:openshift.conformance.parallel.active-02"},
 			expectedSuites: []string{"openshift/conformance/parallel/active-02"},
 		},
 		{
@@ -168,5 +185,32 @@ func TestGetSuites(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSuiteLabel(t *testing.T) {
+	expected := "suite:openshift.conformance.parallel.stable-05"
+	if got := SuiteLabel("openshift/conformance/parallel/stable-05"); got != expected {
+		t.Errorf("expected %q, got %q", expected, got)
+	}
+}
+
+func TestSuiteQualifier(t *testing.T) {
+	expected := `labels.exists(l, l=="suite:openshift.conformance.parallel.stable-05")`
+	if got := SuiteQualifier("openshift/conformance/parallel/stable-05"); got != expected {
+		t.Errorf("expected %q, got %q", expected, got)
+	}
+}
+
+func TestSuiteQualifierAndSuitesAgree(t *testing.T) {
+	// A suite whose Qualifiers contain SuiteQualifier(name) must select
+	// exactly the tests decorated with Suites(name): the label produced
+	// by Suites must satisfy the expression built by SuiteQualifier.
+	name := "openshift/conformance/parallel/candidate-03"
+	qualifier := SuiteQualifier(name)
+	label := Suites(name)[0]
+	// the qualifier embeds the label verbatim
+	if !strings.Contains(qualifier, fmt.Sprintf("l==%q", label)) {
+		t.Errorf("qualifier %q does not select label %q", qualifier, label)
 	}
 }
