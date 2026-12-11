@@ -37,4 +37,4 @@ require (
 )
 
 // branch: ordered-group
-replace github.com/onsi/ginkgo/v2 => github.com/tchap/onsi-ginkgo/v2 v2.0.0-20261210162940-55a299394bcb
+replace github.com/onsi/ginkgo/v2 => github.com/tchap/onsi-ginkgo/v2 v2.0.0-20261211123136-6adc518d95d7

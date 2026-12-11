@@ -49,7 +49,7 @@ github.com/google/pprof/profile
 # github.com/inconshreveable/mousetrap v1.1.0
 ## explicit; go 1.18
 github.com/inconshreveable/mousetrap
-# github.com/onsi/ginkgo/v2 v2.21.0 => github.com/tchap/onsi-ginkgo/v2 v2.0.0-20261210162940-55a299394bcb
+# github.com/onsi/ginkgo/v2 v2.21.0 => github.com/tchap/onsi-ginkgo/v2 v2.0.0-20261211123136-6adc518d95d7
 ## explicit; go 1.25.0
 github.com/onsi/ginkgo/v2
 github.com/onsi/ginkgo/v2/config
@@ -216,4 +216,4 @@ google.golang.org/protobuf/types/known/wrapperspb
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit
 gopkg.in/yaml.v3
-# github.com/onsi/ginkgo/v2 => github.com/tchap/onsi-ginkgo/v2 v2.0.0-20261210162940-55a299394bcb
+# github.com/onsi/ginkgo/v2 => github.com/tchap/onsi-ginkgo/v2 v2.0.0-20261211123136-6adc518d95d7
