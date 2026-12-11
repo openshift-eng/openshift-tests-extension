@@ -231,7 +231,8 @@ func (specs ExtensionTestSpecs) Run(ctx context.Context, w ResultWriter, maxConc
 }
 
 // RequireGroup validates a dispatched group request (`run-test --require-group`). The specs must be two
-// or more distinct members of one runnable group.
+// or more distinct members of one runnable group, with one lifecycle: the members after a failure are
+// skipped, so a blocking member after an informing one could silently not run.
 func (specs ExtensionTestSpecs) RequireGroup() (*Group, error) {
 	if len(specs) < 2 {
 		return nil, fmt.Errorf("a group needs at least two tests, got %d", len(specs))
@@ -251,6 +252,9 @@ func (specs ExtensionTestSpecs) RequireGroup() (*Group, error) {
 		names[spec.Name] = true
 		if spec.Group != first {
 			return nil, fmt.Errorf("tests %q and %q are not members of the same group", specs[0].Name, spec.Name)
+		}
+		if spec.Lifecycle != specs[0].Lifecycle {
+			return nil, fmt.Errorf("group %q mixes lifecycles %q and %q", first.Name, specs[0].Lifecycle, spec.Lifecycle)
 		}
 	}
 	if !first.Runnable() {

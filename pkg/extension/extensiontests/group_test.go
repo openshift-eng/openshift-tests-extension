@@ -61,6 +61,11 @@ func (f *groupFixture) run(name string) func(context.Context) *ExtensionTestResu
 	}
 }
 
+func informingMember(spec *ExtensionTestSpec) *ExtensionTestSpec {
+	spec.Lifecycle = LifecycleInforming
+	return spec
+}
+
 func passAll(names []string) []*ExtensionTestResult {
 	var out []*ExtensionTestResult
 	for _, n := range names {
@@ -104,9 +109,11 @@ func TestRunGroup(t *testing.T) {
 			return []*ExtensionTestResult{{Name: "a1", Result: ResultPassed}, nil}
 		}}
 		g := f.group("1")
-		informing := f.member(g, "a2")
-		informing.Lifecycle = LifecycleInforming
-		results, err := ExtensionTestSpecs{f.member(g, "a1"), informing}.RunGroup(ctx, &recordingWriter{})
+		specs := ExtensionTestSpecs{f.member(g, "a1"), f.member(g, "a2")}
+		for _, spec := range specs {
+			spec.Lifecycle = LifecycleInforming
+		}
+		results, err := specs.RunGroup(ctx, &recordingWriter{})
 		assert.NoError(t, err, "an informing failure is not terminal")
 		require.Len(t, results, 2)
 		assert.Equal(t, ResultPassed, results[0].Result)
@@ -217,6 +224,7 @@ func TestRequireGroup(t *testing.T) {
 		{name: "the same spec twice", specs: ExtensionTestSpecs{a1, a1}, wantErr: "same spec pointer"},
 		{name: "a spec without a group", specs: ExtensionTestSpecs{f.plain("p"), a1}, wantErr: "not a member of a group"},
 		{name: "different groups", specs: ExtensionTestSpecs{a1, f.member(g2, "b1")}, wantErr: "not members of the same group"},
+		{name: "mixed lifecycles", specs: ExtensionTestSpecs{a1, informingMember(f.member(g1, "a3"))}, wantErr: "mixes lifecycles"},
 		{
 			name:    "a group that came from JSON has no runner",
 			specs:   ExtensionTestSpecs{f.member(&Group{ID: "3", Name: "g3"}, "c1"), f.member(&Group{ID: "3", Name: "g3"}, "c2")},

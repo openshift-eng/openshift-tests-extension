@@ -285,8 +285,9 @@ func TestListAdvertisesGroup(t *testing.T) {
 func TestRunTestGroupHonorsDeadline(t *testing.T) {
 	inv := execute(t, []string{"OTE_GROUP_WAIT_FOR_TIMEOUT=1"}, "run-test", "--timeout=500ms", "--require-group", "-n", step1, "-n", step2)
 	require.Equal(t, 1, inv.exit, inv.stderr)
-	require.Equal(t, extensiontests.ResultFailed, inv.result(t, step1).Result)
-	res := inv.result(t, step2)
+	// Step 1 is interrupted by the suite deadline; Ginkgo then skips step 2 like after any failure.
+	res := inv.result(t, step1)
 	require.Equal(t, extensiontests.ResultFailed, res.Result)
-	require.Contains(t, res.Error, "Suite Timeout Elapsed")
+	require.Contains(t, res.Error, "A suite timeout occurred")
+	require.Equal(t, extensiontests.ResultSkipped, inv.result(t, step2).Result)
 }

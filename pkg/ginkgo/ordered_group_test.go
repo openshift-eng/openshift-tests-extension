@@ -97,6 +97,16 @@ func TestOrderedGroupsAdd(t *testing.T) {
 		assert.ErrorContains(t, groups.err(), "more than one test with this name")
 	})
 
+	t.Run("members with different lifecycles are rejected", func(t *testing.T) {
+		groups := newOrderedGroups(&ginkgoRunner{})
+		a, aSpec := member("a", 2)
+		b, bSpec := member("b", 3)
+		a.Lifecycle, b.Lifecycle = ext.LifecycleBlocking, ext.LifecycleInforming
+		groups.add(a, aSpec)
+		groups.add(b, bSpec)
+		assert.ErrorContains(t, groups.err(), "mixes lifecycles")
+	})
+
 	t.Run("misplaced labels are rejected", func(t *testing.T) {
 		groups := newOrderedGroups(&ginkgoRunner{})
 		groups.add(&ext.ExtensionTestSpec{Name: "x"}, fakeSpec{text: "x", labels: []string{"OrderedGroup"}})
@@ -127,4 +137,51 @@ func TestReportPoolTake(t *testing.T) {
 	assert.Nil(t, pool.take(member("entry", 10)), "no unused report left")
 	assert.Same(t, &reports[0], pool.take(member("other", 20)))
 	assert.Nil(t, pool.take(member("missing", 30)))
+}
+
+func TestFailOnUnattributedSuiteFailure(t *testing.T) {
+	timedOut := types.Report{SuiteSucceeded: false, SpecialSuiteFailureReasons: []string{"Suite Timeout Elapsed"}}
+	tests := []struct {
+		name   string
+		report types.Report
+		in     []ext.Result // nil entry: no result for that test
+		want   []ext.Result
+	}{
+		{
+			name:   "a successful suite changes nothing",
+			report: types.Report{SuiteSucceeded: true},
+			in:     []ext.Result{ext.ResultPassed, ext.ResultSkipped},
+			want:   []ext.Result{ext.ResultPassed, ext.ResultSkipped},
+		},
+		{
+			name:   "a suite failure no member reports fails every member",
+			report: timedOut,
+			in:     []ext.Result{ext.ResultPassed, ext.ResultSkipped},
+			want:   []ext.Result{ext.ResultFailed, ext.ResultFailed},
+		},
+		{
+			name:   "a member failure already carries it, the rest keep their outcome",
+			report: timedOut,
+			in:     []ext.Result{ext.ResultFailed, ext.ResultSkipped},
+			want:   []ext.Result{ext.ResultFailed, ext.ResultSkipped},
+		},
+		{
+			name:   "a suite failure without a reason changes nothing",
+			report: types.Report{SuiteSucceeded: false},
+			in:     []ext.Result{ext.ResultPassed},
+			want:   []ext.Result{ext.ResultPassed},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := make([]*ext.ExtensionTestResult, len(tt.in))
+			for i, r := range tt.in {
+				results[i] = &ext.ExtensionTestResult{Result: r}
+			}
+			failOnUnattributedSuiteFailure(tt.report, append(results, nil))
+			for i, r := range results {
+				assert.Equal(t, tt.want[i], r.Result, "result %d", i)
+			}
+		})
+	}
 }
