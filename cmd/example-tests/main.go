@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	et "github.com/openshift-eng/openshift-tests-extension/pkg/extension/extensiontests"
 	"github.com/spf13/cobra"
@@ -51,6 +52,18 @@ func main() {
 			Parents: []string{"openshift/conformance/parallel"},
 		})
 
+	// Suites selecting an ordered group on its own, and together with an unrelated test.
+	ext.AddSuite(e.Suite{
+		Name:       "example/ordered-group",
+		Qualifiers: []string{`name.contains("openshift-tests-extension ordered group")`},
+	})
+	ext.AddSuite(e.Suite{
+		Name: "example/ordered-group-and-singleton",
+		Qualifiers: []string{
+			`name.contains("openshift-tests-extension ordered group") || name.contains("should support passing tests")`,
+		},
+	})
+
 	// The tests that a suite is composed of can be filtered by CEL expressions. By
 	// default, the qualifiers only apply to tests from this extension.
 	ext.AddSuite(e.Suite{
@@ -74,6 +87,15 @@ func main() {
 	if err != nil {
 		panic(fmt.Sprintf("couldn't build extension test specs from ginkgo: %+v", err.Error()))
 	}
+
+	// Specs of an ordered group (a container decorated with g.OrderedGroup()) are dispatched together to one
+	// child process. Spawn hooks run in the parent, once per member; the child gets their merged environment
+	// and the sum of their timeouts.
+	specs.Select(et.NameContains("openshift-tests-extension ordered group")).
+		AddBeforeSpawn(func(name string, options *et.SpawnOptions) {
+			options.Env = map[string]string{"OTE_GROUP_ENV": "set-by-spawn-hook"}
+			options.Timeout = 10 * time.Minute
+		})
 
 	// Environment selector information can be added to test specs to support filtering by environment
 	specs.Select(et.NameContains("[sig-testing] openshift-tests-extension should support test-skips via environment flags")).

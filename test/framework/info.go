@@ -29,7 +29,7 @@ var _ = Describe("[sig-testing] example-tests info", Label("framework"), func() 
 	})
 
 	It("should have the expected suites", func() {
-		Expect(result.Suites).To(HaveLen(3), "expected 3 suites")
+		Expect(result.Suites).To(HaveLen(5), "expected 5 suites")
 		Expect(result.Suites).To(ContainElement(HaveField("Name", Equal("example/tests"))), "Expected to contain a suite with name 'example/tests'")
 		Expect(result.Suites).To(ContainElement(HaveField("Name", Equal("example/fast"))),
 			"Expected to contain a suite with name 'example/fast'")
