@@ -588,7 +588,9 @@ func TestNewSchedulerStillRejectsNegativeMemberDemand(t *testing.T) {
 	assert.ErrorContains(t, err, "negative demand")
 }
 
-func TestMatchGroupResults(t *testing.T) {
+// TestDecodeGroupResultsPerMember covers rules 1-3 of DecodeGroupResults for a child that exited
+// successfully: each requested member is matched to its own record.
+func TestDecodeGroupResultsPerMember(t *testing.T) {
 	start, end := time.Now(), time.Now()
 	record := func(name, result string) string {
 		return `{"name":"` + name + `","result":"` + result + `","lifecycle":"blocking","duration":1,"startTime":null,"endTime":null,"output":""}` + "\n"
@@ -670,7 +672,9 @@ func TestMatchGroupResults(t *testing.T) {
 	}
 }
 
-func TestGroupChildExitAndStreams(t *testing.T) {
+// TestDecodeGroupResultsExitAndStreams covers what the exit status and stderr can change: rules 3 and 4
+// of DecodeGroupResults, and that timestamps and lifecycles come from the parent when the child omits them.
+func TestDecodeGroupResultsExitAndStreams(t *testing.T) {
 	start := time.Now().UTC()
 	end := start.Add(1234 * time.Millisecond)
 	const a = `{"name":"a","result":"passed","lifecycle":"blocking"}` + "\n"
