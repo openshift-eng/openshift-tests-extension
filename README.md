@@ -51,13 +51,12 @@ Specs that must run together in one process, sharing state, can be put in a *gro
 With Ginkgo, decorate the outermost container with `g.OrderedGroup()`: it implies `Ordered`, so
 `BeforeAll`/`AfterAll` run once and the specs run in definition order.
 
-How a group is run depends on the invocation:
+A process plays one of two roles:
 
-| Invocation | What happens |
-|---|---|
-| `run-suite`, `ExtensionTestSpecs.Run` | Plans the selection into units. The selected members of a group (two or more) form one unit that is dispatched to a single child (`run-test --require-group`), even when the group is the whole selection. Other specs run as before. |
-| `run-test --require-group -n A -n B` | Used by parents. Validates that the names are distinct members of one runnable group, then runs them in this process with the group's runner. |
-| `run-test -n A -n B` | Several names of one group run in this process; any other selection is planned like `run-suite`. |
+| Role | Invocation | What happens |
+|---|---|---|
+| Controller | `run-suite`, `run-test -n A -n B`, `ExtensionTestSpecs.Run` | Plans the selection into units. The selected members of a group (two or more) form one unit that is dispatched to a single child, even when the group is the whole selection. Other specs run as before. |
+| Group child | `run-test --require-group -n A -n B` | Used by controllers and parents such as openshift-tests. Validates that the names are distinct members of one runnable group, then runs them in this process with the group's runner. |
 
 A parent that doesn't know groups (an older openshift-tests) ignores the `group` field and runs the
 members one by one, so a group that relies on shared state needs a group-aware parent.

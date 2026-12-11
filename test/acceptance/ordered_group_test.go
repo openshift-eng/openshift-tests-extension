@@ -233,11 +233,13 @@ func TestRunTestRequireGroup(t *testing.T) {
 }
 
 func TestRunTestWithoutRequireGroup(t *testing.T) {
-	t.Run("several names of one group run together in this process", func(t *testing.T) {
+	// Without --require-group, run-test is a controller like run-suite: a group is always dispatched to
+	// one child, so there is a single way for members to run together.
+	t.Run("several names of one group are dispatched together to one child", func(t *testing.T) {
 		inv := execute(t, nil, "run-test", "-n", step1, "-n", step2)
 		assert.Zero(t, inv.exit, inv.stderr)
 		assert.Equal(t, []string{"setup", "step 1", "step 2", "teardown"}, inv.events())
-		assert.Equal(t, inv.pid, inv.trace[0].PID)
+		assert.NotEqual(t, inv.pid, inv.trace[0].PID)
 	})
 
 	t.Run("a mixed selection dispatches the group to a child", func(t *testing.T) {

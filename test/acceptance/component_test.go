@@ -12,7 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Both components deliberately register the same group and member names.
+// runComponentFixture registers two components with the same group and member names, so a child that
+// re-executes in the wrong component reports the wrong Output.
 func runComponentFixture() error {
 	registry := extension.NewRegistry()
 	for _, component := range []string{"first", "second"} {
@@ -29,7 +30,6 @@ func runComponentFixture() error {
 			return results
 		})
 		specs := et.ExtensionTestSpecs{{Name: "A", Group: group, Lifecycle: et.LifecycleBlocking}, {Name: "B", Group: group, Lifecycle: et.LifecycleBlocking}}
-		specs.AddAfterEach(func(r *et.ExtensionTestResult) { r.Result = et.ResultPassed })
 		e.AddSpecs(specs)
 		e.AddSuite(extension.Suite{Name: "test"})
 		registry.Register(e)

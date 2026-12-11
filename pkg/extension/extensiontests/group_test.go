@@ -252,24 +252,6 @@ func TestRequireGroup(t *testing.T) {
 	})
 }
 
-func TestSharedGroup(t *testing.T) {
-	f := &groupFixture{}
-	g1, g2 := f.group("1"), f.group("2")
-	notShared := map[string]ExtensionTestSpecs{
-		"a single member":                {f.member(g1, "a1")},
-		"members mixed with other specs": {f.member(g1, "a1"), f.member(g1, "a2"), f.plain("p")},
-		"members of different groups":    {f.member(g1, "a1"), f.member(g2, "b1")},
-		"members without a runner":       {f.member(&Group{ID: "1"}, "a1"), f.member(&Group{ID: "1"}, "a2")},
-		"a nil spec":                     {f.member(g1, "a1"), nil},
-		"no specs":                       nil,
-		"specs without a group":          {f.plain("p1"), f.plain("p2")},
-	}
-	for name, specs := range notShared {
-		t.Run(name, func(t *testing.T) { assert.Nil(t, specs.SharedGroup()) })
-	}
-	assert.Same(t, g1, ExtensionTestSpecs{f.member(g1, "a1"), f.member(g1, "a2")}.SharedGroup())
-}
-
 // spawnRecorder replaces the group child process.
 type spawnRecorder struct {
 	mu       sync.Mutex
@@ -480,19 +462,40 @@ func TestRunDispatchesGroupsToOneChild(t *testing.T) {
 		}
 	})
 
-	t.Run("failures are counted before AfterEach can change the result", func(t *testing.T) {
-		f := &groupFixture{}
-		sp := &spawnRecorder{respond: func(names []string) []*ExtensionTestResult {
-			return []*ExtensionTestResult{{Name: names[0], Result: ResultFailed}, {Name: names[1], Result: ResultPassed}}
-		}}
-		sp.install(t)
-		g := f.group("1")
-		specs := ExtensionTestSpecs{f.member(g, "a1"), f.member(g, "a2")}
-		specs.AddAfterEach(func(r *ExtensionTestResult) { r.Result = ResultPassed })
-		results, err := specs.Run(ctx, &recordingWriter{}, 1)
-		assert.EqualError(t, err, "1 tests failed")
-		assert.Equal(t, ResultFailed, results[0].Result)
-	})
+	// The exit status of a group child must agree with the records its parent decodes, so failures are
+	// counted on the result after the AfterEach hooks, exactly as it is published.
+	for _, tc := range []struct {
+		name      string
+		runner    Result
+		afterEach Result
+		wantErr   string
+	}{
+		{name: "AfterEach turning a pass into a failure counts the failure", runner: ResultPassed, afterEach: ResultFailed, wantErr: "1 tests failed"},
+		{name: "AfterEach turning a failure into a pass counts no failure", runner: ResultFailed, afterEach: ResultPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &groupFixture{}
+			sp := &spawnRecorder{respond: func(names []string) []*ExtensionTestResult {
+				return []*ExtensionTestResult{{Name: names[0], Result: tc.runner}, {Name: names[1], Result: ResultPassed}}
+			}}
+			sp.install(t)
+			g := f.group("1")
+			first := f.member(g, "a1")
+			specs := ExtensionTestSpecs{first, f.member(g, "a2")}
+			specs.AddAfterEach(func(r *ExtensionTestResult) {
+				if r.Name == first.Name {
+					r.Result = tc.afterEach
+				}
+			})
+			results, err := specs.Run(ctx, &recordingWriter{}, 1)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tc.wantErr)
+			}
+			assert.Equal(t, tc.afterEach, results[0].Result)
+		})
+	}
 }
 
 func TestRunGroupUnitHoldsOneReservation(t *testing.T) {
