@@ -137,9 +137,13 @@ func TestSuites(t *testing.T) {
 }
 
 func TestSuitesPanicsOnInvalidName(t *testing.T) {
-	// '/' is translated, but characters ginkgo rejects in labels, and the
-	// reserved separators, must fail at the call site.
-	for _, name := range []string{"", "openshift/conformance/test:1", "a/b&c", "a(b)", "a.b/c", "a,b"} {
+	// Suite names are bounded to letters, digits, '-', '_' and '/':
+	// everything else fails at the call site. This includes the
+	// characters ginkgo rejects in labels, the reserved separators,
+	// quotes/backslashes (which would break SuiteQualifier's CEL
+	// expression) and whitespace (which ginkgo trims from labels at
+	// registration, silently desynchronizing label and qualifier).
+	for _, name := range []string{"", "openshift/conformance/test:1", "a/b&c", "a(b)", "a.b/c", "a,b", "a\"b", "a\\b", "stable ", " stable", "sta ble", "é"} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
