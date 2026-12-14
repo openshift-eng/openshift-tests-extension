@@ -176,10 +176,11 @@ func Blocking() ginkgo.Labels {
 }
 
 // Suites declares that a test belongs to the named suites. Each name
-// becomes a ginkgo label via SuiteLabel, which static suite qualifiers
-// select on via SuiteQualifier — callers and qualifier authors never
-// handle the label encoding directly. Labels are not part of the test
-// name, so changing a test's suites never affects its result history.
+// becomes a ginkgo label whose encoding is an implementation detail of
+// this package; static suite qualifiers select on it via SuiteQualifier,
+// so callers and qualifier authors never handle the encoding directly.
+// Labels are not part of the test name, so changing a test's suites
+// never affects its result history.
 //
 // Suite names must consist of letters, digits, '-', '_' and '/'.
 // Suites panics on any other name so the error surfaces at the call
@@ -188,17 +189,9 @@ func Blocking() ginkgo.Labels {
 func Suites(names ...string) ginkgo.Labels {
 	labels := make([]string, 0, len(names))
 	for _, name := range names {
-		labels = append(labels, SuiteLabel(name))
+		labels = append(labels, suiteLabel(name))
 	}
 	return ginkgo.Label(labels...)
-}
-
-// SuiteLabel returns the ginkgo label that represents membership in the
-// named suite. The encoding of the name is an implementation detail of
-// this package (GetSuites decodes it back); prefer SuiteQualifier when
-// writing a suite's CEL expression.
-func SuiteLabel(name string) string {
-	return "suite:" + suiteLabel(name)
 }
 
 // SuiteQualifier returns a CEL qualifier expression that selects tests
@@ -209,19 +202,26 @@ func SuiteLabel(name string) string {
 // The expression is written against the top-level "labels" variable,
 // which the extension CEL environment declares as a list of strings.
 func SuiteQualifier(name string) string {
-	return fmt.Sprintf(`labels.exists(l, l==%q)`, SuiteLabel(name))
+	return fmt.Sprintf(`labels.exists(l, l==%q)`, suiteLabel(name))
 }
 
-// GetSuites returns the suite names carried by the given labels, i.e.
-// every suite label decoded back to its suite name.
+// GetSuites returns the suite names carried by the given labels: every
+// label that Suites would produce for some valid suite name, decoded
+// back to that name. Any other label — a different prefix (including a
+// differently cased one), or a value that is not exactly the encoding
+// of a valid name — is ignored, since no qualifier selects it.
 func GetSuites(labels ginkgo.Labels) []string {
 	var suites []string
 	for _, label := range labels {
 		res := strings.SplitN(label, ":", 2)
-		if len(res) != 2 || !strings.EqualFold(res[0], "suite") {
+		if len(res) != 2 || res[0] != "suite" {
 			continue
 		}
-		suites = append(suites, suiteName(res[1]))
+		name := suiteName(res[1])
+		if !suiteNameRe.MatchString(name) || encodeSuiteName(name) != res[1] {
+			continue
+		}
+		suites = append(suites, name)
 	}
 	return suites
 }
@@ -235,27 +235,30 @@ func GetSuites(labels ginkgo.Labels) []string {
 // and its suite's qualifier silently disagree.
 var suiteNameRe = regexp.MustCompile(`^[a-zA-Z0-9/_-]+$`)
 
-// suiteLabel encodes a suite name as a ginkgo label value: '/' becomes
-// '.', since ginkgo's ValidateAndCleanupLabel rejects '/' among
-// "&|!,()/". A name containing '.' is rejected before the replacement,
-// because '.' is reserved as the encoding of '/' and a pre-existing '.'
-// would not round-trip. Names are further bounded by suiteNameRe.
+// suiteLabel returns the ginkgo label that represents membership in the
+// named suite: "suite:" followed by the name with '/' encoded as '.',
+// since ginkgo's ValidateAndCleanupLabel rejects '/' among "&|!,()/".
+// Names are bounded by suiteNameRe; '.' is rejected with a dedicated
+// message because it is reserved as the encoding of '/' and a
+// pre-existing '.' would not round-trip.
 func suiteLabel(name string) string {
-	if name == "" {
-		panic(fmt.Sprintf("invalid suite name: %q", name))
-	}
-	if strings.Contains(name, ".") {
-		panic(fmt.Sprintf("invalid suite name %q: must not contain '.', which is reserved as the label encoding of '/'", name))
-	}
 	if !suiteNameRe.MatchString(name) {
+		if strings.Contains(name, ".") {
+			panic(fmt.Sprintf("invalid suite name %q: must not contain '.', which is reserved as the label encoding of '/'", name))
+		}
 		panic(fmt.Sprintf("invalid suite name: %q (must match %s)", name, suiteNameRe))
 	}
+	return "suite:" + encodeSuiteName(name)
+}
+
+// encodeSuiteName encodes a suite name as a label value.
+func encodeSuiteName(name string) string {
 	return strings.ReplaceAll(name, "/", ".")
 }
 
 // suiteName decodes a suite label value back to its suite name.
-func suiteName(label string) string {
-	return strings.ReplaceAll(label, ".", "/")
+func suiteName(value string) string {
+	return strings.ReplaceAll(value, ".", "/")
 }
 
 func GetLifecycle(labels ginkgo.Labels) ext.Lifecycle {
