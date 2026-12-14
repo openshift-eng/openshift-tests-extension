@@ -40,6 +40,14 @@ func TestMain(m *testing.M) {
 			},
 		}})
 	}
+	group := et.NewGroup("group", "group", "fixture", func(_ context.Context, members et.ExtensionTestSpecs) []*et.ExtensionTestResult {
+		var results []*et.ExtensionTestResult
+		for _, member := range members {
+			results = append(results, &et.ExtensionTestResult{Name: member.Name, Result: et.ResultPassed, Output: images.LocationFor(original)})
+		}
+		return results
+	})
+	ext.AddSpecs(et.ExtensionTestSpecs{{Name: "group one", Group: group}, {Name: "group two", Group: group}})
 	registry := extension.NewRegistry()
 	registry.Register(ext)
 	root := &cobra.Command{}
@@ -64,7 +72,7 @@ func TestMirroredImages(t *testing.T) {
 	}{
 		{[]string{"run-test", "first"}, original, 1},
 		{[]string{"run-test", "first", "--mirrored-images", file}, mirror, 1},
-		{[]string{"run-suite", "all", "--mirrored-images", file}, mirror, 2},
+		{[]string{"run-suite", "all", "--mirrored-images", file}, mirror, 4},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], tc.args...)
