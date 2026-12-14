@@ -366,8 +366,7 @@ func (ts *testScheduler) MarkTestComplete(spec *ExtensionTestSpec) {
 
 	res, exists := ts.reservations[spec]
 	if !exists {
-		// Never dispatched, or already completed. Do not reread the live spec:
-		// Isolation/ResourcePools may have been mutated since dispatch.
+		fmt.Fprintln(os.Stderr, "[scheduler] WARNING: MarkTestComplete called without an outstanding reservation (spec never dispatched or already completed)")
 		ts.cond.Broadcast()
 		return
 	}
